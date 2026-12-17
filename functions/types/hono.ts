@@ -31,6 +31,8 @@ export type Env = {
   TG_CHAT_ID?: string;
   TG_BOT_TOKEN?: string;
   TG_WEBHOOK_SECRET?: string;
+  /** 可选：逗号分隔的允许通过 Telegram Webhook 导入的 Chat ID 白名单（配置后自动包含 TG_CHAT_ID；未配置时不限制来源以兼容私聊 Bot 与群组导入） */
+  TG_ALLOWED_CHAT_IDS?: string;
 
   /** Workers AI binding，可选；不配置时 AI 富化功能自动跳过 */
   AI?: WorkersAI;

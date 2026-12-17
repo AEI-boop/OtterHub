@@ -141,13 +141,13 @@ export async function processImageForUpload(
     const bitmap = await loadBitmap(file);
 
     let mainFile = file;
-    if (stripExif) {
+    const isGif =
+      file.type.toLowerCase() === "image/gif" || /\.gif$/i.test(file.name);
+    if (stripExif && !isGif) {
       // 全尺寸重编码：保持分辨率，仅剥元数据。
-      // PNG 无损路径用于带透明通道的输入，其余走 JPEG/WebP 有损。
-      const isPngLike =
-        file.type === "image/png" ||
-        file.type === "image/gif" ||
-        file.type === "image/bmp";
+      // 动图 GIF 跳过 Canvas 单帧重编码，防止动画退化为静态图。
+      // PNG 无损路径用于带透明通道的输入，其余走 WebP 有损。
+      const isPngLike = file.type === "image/png" || file.type === "image/bmp";
       const mime = isPngLike ? "image/png" : "image/webp";
       const canvas = drawToCanvas(bitmap);
       const blob = await canvasToBlob(

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { getTgFilePath, buildTgFileUrl } from "@utils/db-adapter/tg-tools";
-import { getAuthorizedFileAccess } from "./access";
+import { getAuthorizedFileAccess, isRequestAuthorized } from "./access";
 import { loadThumb } from "@utils/thumb-store";
 import type { Env } from "../../types/hono";
 import { fail } from "@utils/response";
@@ -10,6 +10,22 @@ export const thumbRoutes = new Hono<{ Bindings: Env }>();
 thumbRoutes.get("/:key/thumb", async (c) => {
   const thumbFileId = c.req.param("key");
   const botToken = c.env.TG_BOT_TOKEN;
+  const fileKey = c.req.query("fileKey");
+  let isPrivate = true;
+
+  if (fileKey) {
+    const access = await getAuthorizedFileAccess(c.env, c.req.raw, fileKey);
+    if (access instanceof Response) {
+      return access;
+    }
+    isPrivate = access.isPrivate;
+  } else {
+    // 未携带 fileKey 时无法判定主文件是否公开，按 fail-closed 要求登录态
+    const authorized = await isRequestAuthorized(c.env, c.req.raw);
+    if (!authorized) {
+      return fail(c, "Unauthorized access to thumbnail", 401);
+    }
+  }
 
   if (!botToken) {
     return fail(c, "TG_BOT_TOKEN not configured", 500);
@@ -32,7 +48,12 @@ thumbRoutes.get("/:key/thumb", async (c) => {
       "Content-Type",
       response.headers.get("Content-Type") || "image/jpeg"
     );
-    c.header("Cache-Control", "public, max-age=86400");
+    if (isPrivate) {
+      c.header("Cache-Control", "private, no-store, max-age=0");
+      c.header("Vary", "Cookie, Authorization");
+    } else {
+      c.header("Cache-Control", "public, max-age=86400");
+    }
 
     return response.body ? c.body(response.body) : c.body(null);
   } catch (error: any) {
@@ -57,11 +78,18 @@ thumbRoutes.get("/:key/thumb2", async (c) => {
     return fail(c, "Thumbnail not found", 404);
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": thumb.contentType,
+    "Cache-Control": access.isPrivate
+      ? "private, no-store, max-age=0"
+      : "public, max-age=86400",
+  };
+  if (access.isPrivate) {
+    headers.Vary = "Cookie, Authorization";
+  }
+
   return new Response(thumb.body, {
     status: 200,
-    headers: {
-      "Content-Type": thumb.contentType,
-      "Cache-Control": "public, max-age=86400",
-    },
+    headers,
   });
 });

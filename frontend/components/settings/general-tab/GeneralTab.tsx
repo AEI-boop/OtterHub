@@ -398,7 +398,23 @@ export function GeneralTab({
             </SettingItem>
             {store.stripExif && (
               <HintBox icon={ShieldAlert} variant="warning">
-                开启后上传的是重编码版本（体积通常更小，质量略降），原图不会保留。
+                开启后静态图会以重编码版本上传（体积通常更小，质量略降）；GIF
+                动图会自动跳过重编码以保留动画。
+              </HintBox>
+            )}
+
+            <SettingItem
+              title="原图无损保存（Telegram）"
+              desc="以文件形式存入 Telegram，避免平台二次压缩图片"
+            >
+              <Switch
+                checked={store.preserveOriginalImage}
+                onCheckedChange={store.setPreserveOriginalImage}
+              />
+            </SettingItem>
+            {store.preserveOriginalImage && (
+              <HintBox icon={Sparkles} variant="info">
+                原图字节完整保留；建议同时开启「生成缩略图」以保持图库浏览流畅。
               </HintBox>
             )}
 
@@ -422,6 +438,16 @@ export function GeneralTab({
                 tags={store.defaultUploadTags}
                 onChange={store.setDefaultUploadTags}
                 placeholder="选择默认标签..."
+              />
+            </SettingItem>
+
+            <SettingItem
+              title="TG 导入默认私有"
+              desc="通过 Telegram 群组/频道同步的文件默认加上私有标签，需登录访问"
+            >
+              <Switch
+                checked={store.tgImportPrivate}
+                onCheckedChange={store.setTgImportPrivate}
               />
             </SettingItem>
 
@@ -480,6 +506,43 @@ export function GeneralTab({
                   {telegramWebhookInfo.lastErrorMessage}
                 </p>
               )}
+              {telegramWebhookInfo?.recentEvents &&
+                telegramWebhookInfo.recentEvents.length > 0 && (
+                  <div className="mt-3 border-t border-border/20 pt-3 space-y-1.5">
+                    <p className="text-xs font-medium text-muted-foreground">
+                      最近同步记录
+                    </p>
+                    {telegramWebhookInfo.recentEvents
+                      .slice(0, 5)
+                      .map((ev, i) => {
+                        const statusLabel: Record<string, string> = {
+                          imported: "已收录",
+                          duplicate: "重复跳过",
+                          "too-large": "超 20MB 跳过",
+                          unauthorized: "非白名单忽略",
+                        };
+                        return (
+                          <div
+                            key={`${ev.at}-${i}`}
+                            className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+                          >
+                            <span className="truncate">
+                              [{statusLabel[ev.status] || ev.status}]{" "}
+                              {ev.fileName || ev.reason || ev.chatId || "-"}
+                            </span>
+                            <span className="shrink-0 opacity-70">
+                              {new Date(ev.at).toLocaleString("zh-CN", {
+                                month: "2-digit",
+                                day: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
             </div>
           </div>
         </SettingCard>

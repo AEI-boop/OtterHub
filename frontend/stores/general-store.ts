@@ -18,6 +18,8 @@ export interface SettingsSnapshot {
   enableImageAnalysis: boolean;
   stripExif: boolean;
   generateThumb: boolean;
+  preserveOriginalImage: boolean;
+  tgImportPrivate: boolean;
 }
 
 interface GeneralStoreState {
@@ -29,6 +31,8 @@ interface GeneralStoreState {
   enableImageAnalysis: boolean;
   stripExif: boolean;
   generateThumb: boolean;
+  preserveOriginalImage: boolean;
+  tgImportPrivate: boolean;
   telegramWebhookInfo: TelegramWebhookInfo | null;
 
   setDataSaverThreshold: (threshold: number) => void;
@@ -39,6 +43,8 @@ interface GeneralStoreState {
   setEnableImageAnalysis: (enabled: boolean) => void;
   setStripExif: (enabled: boolean) => void;
   setGenerateThumb: (enabled: boolean) => void;
+  setPreserveOriginalImage: (enabled: boolean) => void;
+  setTgImportPrivate: (enabled: boolean) => void;
   setTelegramWebhookInfo: (info: TelegramWebhookInfo | null) => void;
 
   fetchSettings: () => Promise<void>;
@@ -58,6 +64,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
       enableImageAnalysis: true,
       stripExif: false,
       generateThumb: false,
+      preserveOriginalImage: false,
+      tgImportPrivate: true,
       telegramWebhookInfo: null,
 
       setDataSaverThreshold: (threshold) =>
@@ -70,6 +78,9 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
         set({ enableImageAnalysis: enabled }),
       setStripExif: (enabled) => set({ stripExif: enabled }),
       setGenerateThumb: (enabled) => set({ generateThumb: enabled }),
+      setPreserveOriginalImage: (enabled) =>
+        set({ preserveOriginalImage: enabled }),
+      setTgImportPrivate: (enabled) => set({ tgImportPrivate: enabled }),
       setTelegramWebhookInfo: (info) => set({ telegramWebhookInfo: info }),
 
       fetchSettings: async () => {
@@ -85,6 +96,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
               enableImageAnalysis: settings.enableImageAnalysis !== false,
               stripExif: settings.stripExif === true,
               generateThumb: settings.generateThumb === true,
+              preserveOriginalImage: settings.preserveOriginalImage === true,
+              tgImportPrivate: settings.tgImportPrivate !== false,
             });
             toast.success("已从云端恢复数据");
           }
@@ -103,6 +116,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           enableImageAnalysis,
           stripExif,
           generateThumb,
+          preserveOriginalImage,
+          tgImportPrivate,
         } = get();
         try {
           await generalSettingsApi.update({
@@ -114,6 +129,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
             enableImageAnalysis,
             stripExif,
             generateThumb,
+            preserveOriginalImage,
+            tgImportPrivate,
           });
           if (!options?.silent) {
             toast.success("设置已保存到云端");
@@ -135,6 +152,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           enableImageAnalysis,
           stripExif,
           generateThumb,
+          preserveOriginalImage,
+          tgImportPrivate,
         } = get();
         return {
           dataSaverThreshold,
@@ -145,6 +164,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           enableImageAnalysis,
           stripExif,
           generateThumb,
+          preserveOriginalImage,
+          tgImportPrivate,
         };
       },
 
@@ -159,6 +180,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           current.enableImageAnalysis !== snapshot.enableImageAnalysis ||
           current.stripExif !== snapshot.stripExif ||
           current.generateThumb !== snapshot.generateThumb ||
+          current.preserveOriginalImage !== snapshot.preserveOriginalImage ||
+          current.tgImportPrivate !== snapshot.tgImportPrivate ||
           JSON.stringify([...current.defaultUploadTags].sort()) !==
             JSON.stringify([...snapshot.defaultUploadTags].sort())
         );
@@ -175,6 +198,8 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
         enableImageAnalysis: state.enableImageAnalysis,
         stripExif: state.stripExif,
         generateThumb: state.generateThumb,
+        preserveOriginalImage: state.preserveOriginalImage,
+        tgImportPrivate: state.tgImportPrivate,
       }),
     }
   )

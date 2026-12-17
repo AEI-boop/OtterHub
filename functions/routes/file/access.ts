@@ -19,6 +19,40 @@ function getAuthCookie(request: Request): string | null {
   return match?.[1] ?? null;
 }
 
+/**
+ * 校验请求是否携带有效的 API Token 或已登录 JWT Cookie（fail-closed）。
+ */
+export async function isRequestAuthorized(
+  env: Env,
+  request: Request
+): Promise<boolean> {
+  const authHeader = request.headers.get("Authorization");
+  if (authHeader && env.API_TOKEN) {
+    const apiToken = authHeader.replace(/Bearer\s+/i, "");
+    if (apiToken === env.API_TOKEN) {
+      return true;
+    }
+  }
+
+  const token = getAuthCookie(request);
+  if (token) {
+    // 安全修复（fail closed）：secret 缺失时直接拒绝，
+    // 不再回退到空字符串/公开常量
+    const secret = env.JWT_SECRET ?? env.PASSWORD;
+    if (!secret) {
+      return false;
+    }
+    try {
+      await verifyJWT(token, secret);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 export async function getAuthorizedFileAccess(
   env: Env,
   request: Request,
@@ -36,34 +70,7 @@ export async function getAuthorizedFileAccess(
     return { db, item, isPrivate };
   }
 
-  let authorized = false;
-
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader && env.API_TOKEN) {
-    const apiToken = authHeader.replace(/Bearer\s+/i, "");
-    if (apiToken === env.API_TOKEN) {
-      authorized = true;
-    }
-  }
-
-  if (!authorized) {
-    const token = getAuthCookie(request);
-    if (token) {
-      // 安全修复（fail closed）：secret 缺失时直接拒绝，
-      // 不再回退到空字符串/公开常量
-      const secret = env.JWT_SECRET ?? env.PASSWORD;
-      if (!secret) {
-        return failResponse("Unauthorized access to private file", 401);
-      }
-      try {
-        await verifyJWT(token, secret);
-        authorized = true;
-      } catch {
-        // Ignore invalid token and return unauthorized below.
-      }
-    }
-  }
-
+  const authorized = await isRequestAuthorized(env, request);
   if (!authorized) {
     return failResponse("Unauthorized access to private file", 401);
   }

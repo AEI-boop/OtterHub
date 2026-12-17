@@ -58,37 +58,42 @@ export async function getTgFile(
   return fetch(url);
 }
 
+/**
+ * 为 GIF 文件构造发往 Telegram sendDocument 的中性传输副本。
+ * - 保留原始 fileName（.gif）用于 KV key、元数据与下载时的 Content-Type: image/gif，
+ *   避免后缀与真实 GIF89a 字节不一致。
+ * - 发往 Telegram 时改用中性 .bin 名称与 application/octet-stream，防止 Telegram 把 .gif
+ *   自动转码为 H.264 MP4 animation，从而实现逐字节保真。
+ */
 export async function processGifFile(
   file: File,
   fileName: string
-): Promise<{ file: File; fileName: string }> {
+): Promise<{ file: File; fileName: string; isGif: boolean }> {
   // 仅处理 GIF 类型文件（兼容后缀大写/小写）
   const isGif = file.type === "image/gif" || /\.gif$/i.test(fileName);
   if (!isGif) {
-    return { file, fileName };
+    return { file, fileName, isGif: false };
   }
 
   try {
-    // 核心：直接读取原文件的 Blob 数据，不做任何内容转换
-    const blob = await file.arrayBuffer().then((buffer) => new Blob([buffer]));
+    const buffer = await file.arrayBuffer();
+    const transportName = fileName.replace(/\.gif$/i, ".bin");
+    const transportFile = new File([buffer], transportName, {
+      type: "application/octet-stream",
+    });
 
-    // 替换文件名为 webp 后缀（不区分大小写）
-    const newFileName = fileName.replace(/\.gif$/i, ".webp");
-
-    // 创建新的 File 对象，仅修改名称和 MIME 类型，内容不变
-    const newFile = new File([blob], newFileName, { type: "image/webp" });
-
-    return { file: newFile, fileName: newFileName };
+    return { file: transportFile, fileName, isGif: true };
   } catch (error) {
     // 异常处理：失败时返回原文件
-    console.error("GIF 文件重命名失败：", error);
-    return { file, fileName };
+    console.error("GIF 传输副本构造失败：", error);
+    return { file, fileName, isGif: true };
   }
 }
 
 export function resolveFileDescriptor(
   file: File,
-  fileName: string
+  fileName: string,
+  options?: { preserveOriginalImage?: boolean }
 ): {
   apiEndpoint: string;
   field: string;
@@ -99,12 +104,13 @@ export function resolveFileDescriptor(
   const mime = file.type || getContentTypeByExt(ext);
   const fileType = getFileTypeByMimeOrExt(mime, ext);
 
-  // GIF 特判
+  // GIF / WebP 以及开启“原图无损保存”的图片统一走 sendDocument，避免 Telegram 重压缩
   if (
     mime === "image/gif" ||
     ext === "gif" ||
     mime === "image/webp" ||
-    ext === "webp"
+    ext === "webp" ||
+    (fileType === FileType.Image && options?.preserveOriginalImage)
   ) {
     return {
       apiEndpoint: "sendDocument",

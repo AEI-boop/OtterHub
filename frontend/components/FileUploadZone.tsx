@@ -112,7 +112,13 @@ export function FileUploadZone() {
               fileSize: processedFile.size,
               uploadedAt: Date.now(),
               liked: false,
-              tags: isUnsafe ? [FileTag.NSFW] : [],
+              tags: Array.from(
+                new Set([
+                  ...defaultUploadTags,
+                  ...(isUnsafe ? [FileTag.NSFW] : []),
+                ])
+              ),
+              ...(thumb ? { thumbUrl: `/file/${key}/thumb2` } : {}),
             },
           };
 
@@ -259,7 +265,14 @@ export function FileUploadZone() {
               fileSize: file.size,
               uploadedAt: Date.now(),
               liked: false,
-              tags: [],
+              tags: [...defaultUploadTags],
+              chunkInfo: {
+                total: totalChunks,
+                uploadedIndices: Array.from(
+                  { length: totalChunks },
+                  (_, i) => i
+                ),
+              },
             },
           };
 

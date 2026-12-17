@@ -1,8 +1,17 @@
 import { Hono } from "hono";
-import { FileMetadata, MAX_CHUNK_SIZE } from "@shared/types";
+import {
+  FileMetadata,
+  FileTag,
+  GeneralSettings,
+  MAX_CHUNK_SIZE,
+} from "@shared/types";
 import type { Env } from "../../types/hono";
+import { CF } from "../../types";
 import { authMiddleware } from "../../middleware/auth";
 import { buildKeyId } from "@utils/file";
+import { kvGetJSON } from "@utils/kv";
+import { fitMetadataToKvLimit } from "@utils/metadata-guard";
+import { normalizeUploadTags } from "@utils/upload-tags";
 import { fail, ok } from "@utils/response";
 import {
   buildTgApiUrl,
@@ -10,6 +19,54 @@ import {
   getTelegramFileFromMessage,
   sendTelegramUploadNotice,
 } from "@utils/db-adapter/tg-tools";
+
+const TG_RECENT_EVENTS_KEY = "oh_tg_webhook_recent";
+const MAX_RECENT_EVENTS = 10;
+
+type TelegramSyncEvent = {
+  at: number;
+  status: "imported" | "duplicate" | "too-large" | "unauthorized";
+  fileName?: string;
+  fileSize?: number;
+  chatId?: string;
+  reason?: string;
+};
+
+function parseAllowedChatIds(env: Env): Set<string> {
+  const explicit = env.TG_ALLOWED_CHAT_IDS?.trim();
+  if (!explicit) {
+    return new Set();
+  }
+  const ids = explicit
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const defaultChatId = env.TG_CHAT_ID?.trim();
+  if (defaultChatId) {
+    ids.push(defaultChatId);
+  }
+  return new Set(ids);
+}
+
+async function recordSyncEvent(
+  kv: Env["oh_file_url"],
+  event: TelegramSyncEvent
+): Promise<void> {
+  try {
+    const list = await kvGetJSON<TelegramSyncEvent[]>(
+      kv,
+      TG_RECENT_EVENTS_KEY,
+      []
+    );
+    const next = [event, ...(Array.isArray(list) ? list : [])].slice(
+      0,
+      MAX_RECENT_EVENTS
+    );
+    await kv.put(TG_RECENT_EVENTS_KEY, JSON.stringify(next));
+  } catch (error) {
+    console.warn("[TelegramWebhook] Failed to save recent sync event:", error);
+  }
+}
 
 export const telegramWebhookRoutes = new Hono<{ Bindings: Env }>();
 
@@ -52,6 +109,23 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
     return ok(c, { ignored: "no-message" });
   }
 
+  const chatId = message?.chat?.id;
+  const chatIdStr =
+    chatId !== undefined && chatId !== null ? String(chatId) : "";
+  const allowedChatIds = parseAllowedChatIds(c.env);
+  if (
+    allowedChatIds.size > 0 &&
+    (!chatIdStr || !allowedChatIds.has(chatIdStr))
+  ) {
+    await recordSyncEvent(c.env.oh_file_url, {
+      at: Date.now(),
+      status: "unauthorized",
+      chatId: chatIdStr || undefined,
+      reason: "Chat ID not in allowed list",
+    });
+    return ok(c, { ignored: "unauthorized-chat" });
+  }
+
   const media = getTelegramFileFromMessage(message);
   if (!media) {
     return ok(c, { ignored: "message-without-file" });
@@ -60,12 +134,19 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
   const key = buildKeyId(media.fileType, media.fileId, media.ext);
   const origin = new URL(c.req.url).origin;
   const directLink = buildTelegramDirectLink(origin, key);
-  const chatId = message?.chat?.id;
   const shouldNotify = Boolean(chatId);
 
   if (media.fileSize > MAX_CHUNK_SIZE) {
     // 文件超过 20MB，无法通过 Telegram 频道导入
-    // 避免干扰，这里不做消息提醒
+    // 记录同步事件供设置页排查，避免在群里刷屏
+    await recordSyncEvent(c.env.oh_file_url, {
+      at: Date.now(),
+      status: "too-large",
+      fileName: media.fileName,
+      fileSize: media.fileSize,
+      chatId: chatIdStr || undefined,
+      reason: `超过 Telegram Bot API 20MB 下载上限，请改用网页分片上传`,
+    });
     return ok(c, {
       ignored: "file-too-large",
       key,
@@ -75,6 +156,13 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
 
   const existing = await c.env.oh_file_url.getWithMetadata<FileMetadata>(key);
   if (existing.metadata) {
+    await recordSyncEvent(c.env.oh_file_url, {
+      at: Date.now(),
+      status: "duplicate",
+      fileName: media.fileName,
+      fileSize: media.fileSize,
+      chatId: chatIdStr || undefined,
+    });
     if (shouldNotify) {
       const noticeResult = await sendTelegramUploadNotice(c.env.TG_BOT_TOKEN, {
         chatId,
@@ -104,19 +192,50 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
     });
   }
 
-  const metadata: FileMetadata = {
+  // 读取全局设置，沿用默认上传标签与「TG 导入默认私有」策略
+  let defaultUploadTags: FileTag[] = [];
+  let tgImportPrivate = true;
+  try {
+    const settings = await kvGetJSON<Partial<GeneralSettings>>(
+      c.env.oh_file_url,
+      CF.SETTINGS_KEY,
+      {}
+    );
+    if (Array.isArray(settings.defaultUploadTags)) {
+      defaultUploadTags = settings.defaultUploadTags;
+    }
+    tgImportPrivate = settings.tgImportPrivate !== false;
+  } catch (error) {
+    console.warn("[TelegramWebhook] Failed to read general settings:", error);
+  }
+
+  const mergedTags = normalizeUploadTags([
+    ...defaultUploadTags,
+    ...(tgImportPrivate ? [FileTag.Private] : []),
+  ]);
+
+  const metadata = fitMetadataToKvLimit({
     fileName: media.fileName,
     fileSize: media.fileSize,
     uploadedAt: Date.now(),
     liked: false,
+    ...(mergedTags.length > 0 ? { tags: mergedTags } : {}),
     thumbUrl: media.previewFileId
-      ? `/file/${media.previewFileId}/thumb`
+      ? `/file/${media.previewFileId}/thumb?fileKey=${encodeURIComponent(key)}`
       : undefined,
-  };
+  });
 
   await c.env.oh_file_url.put(key, "", { metadata });
+  await recordSyncEvent(c.env.oh_file_url, {
+    at: Date.now(),
+    status: "imported",
+    fileName: metadata.fileName,
+    fileSize: metadata.fileSize,
+    chatId: chatIdStr || undefined,
+  });
 
   if (shouldNotify) {
+    const isPrivate = mergedTags.includes(FileTag.Private);
     const noticeResult = await sendTelegramUploadNotice(c.env.TG_BOT_TOKEN, {
       chatId,
       replyToMessageId: message.message_id,
@@ -125,6 +244,11 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
       messageId: media.messageId || message.message_id,
       fileName: media.fileName,
       fileSize: media.fileSize,
+      ...(isPrivate
+        ? {
+            text: `[OtterHub] 已私有收录（需登录访问）\n文件：${metadata.fileName}\n链接：${directLink}`,
+          }
+        : {}),
     });
 
     if (!noticeResult.ok && !noticeResult.skipped) {
@@ -145,10 +269,19 @@ telegramWebhookRoutes.post("/webhook", async (c) => {
  * 查询当前 Telegram webhook 绑定状态。
  */
 telegramWebhookRoutes.get("/webhook/info", async (c) => {
+  const recentEvents = await kvGetJSON<TelegramSyncEvent[]>(
+    c.env.oh_file_url,
+    TG_RECENT_EVENTS_KEY,
+    []
+  ).catch(() => []);
+  const allowedChatCount = parseAllowedChatIds(c.env).size;
+
   if (!c.env.TG_BOT_TOKEN) {
     return ok(c, {
       configured: false,
       reason: "missing-token",
+      allowedChatCount,
+      recentEvents,
     });
   }
 
@@ -166,6 +299,8 @@ telegramWebhookRoutes.get("/webhook/info", async (c) => {
     url: result.result?.url || "",
     pendingUpdateCount: result.result?.pending_update_count ?? 0,
     lastErrorMessage: result.result?.last_error_message,
+    allowedChatCount,
+    recentEvents,
   });
 });
 

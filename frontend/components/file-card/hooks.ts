@@ -13,6 +13,7 @@ import {
 import {
   getFileDownloadUrl,
   getFileUrl,
+  getUploadChunkProgress,
   moveToTrash,
   toggleLike,
   uploadChunk,
@@ -215,9 +216,20 @@ export function useFileCardActions(file: FileItem) {
     const totalChunks = chunkInfo.total;
 
     try {
+      // 先向服务端拉取最新已完成分片，避免重复上传
+      let latestUploaded = chunkInfo.uploadedIndices ?? [];
+      try {
+        const latestProgress = await getUploadChunkProgress(file.name);
+        if (Array.isArray(latestProgress.uploadedIndices)) {
+          latestUploaded = latestProgress.uploadedIndices;
+        }
+      } catch {
+        // 拉取失败时回退使用本地快照
+      }
+
       const chunkIndicesToUpload = getMissingChunkIndices(
         totalChunks,
-        chunkInfo.uploadedIndices
+        latestUploaded
       );
 
       await processBatch(
@@ -233,14 +245,48 @@ export function useFileCardActions(file: FileItem) {
         MAX_CONCURRENTS
       );
 
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      window.location.reload();
-      toast.success(`上传成功`);
+      // 轮询等待后端异步写入全部确认完成，避免盲等 500ms 提前刷新
+      const maxWaitMs = Math.max(
+        60 * 1000,
+        chunkIndicesToUpload.length * 60 * 1000
+      );
+      const startedAt = Date.now();
+      let finalIndices = latestUploaded;
+      let completed = false;
+
+      while (Date.now() - startedAt < maxWaitMs) {
+        try {
+          const progress = await getUploadChunkProgress(file.name);
+          finalIndices = progress.uploadedIndices ?? finalIndices;
+          if (progress.complete) {
+            completed = true;
+            break;
+          }
+        } catch {
+          // 短暂读取异常时继续轮询
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      }
+
+      updateFileMetadata(file.name, {
+        ...file.metadata,
+        chunkInfo: {
+          ...chunkInfo,
+          uploadedIndices: finalIndices,
+        },
+      });
+
+      if (completed) {
+        toast.success("续传完成");
+      } else {
+        toast.warning("分片已提交，后端仍在处理，请稍后刷新确认");
+      }
     } catch (error) {
       console.error("继续上传失败:", error);
       toast.error("继续上传失败");
     } finally {
       setIsResuming(false);
+      e.target.value = "";
     }
   };
 

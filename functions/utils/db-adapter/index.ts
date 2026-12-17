@@ -7,14 +7,23 @@ import { CF } from "types";
 // 存储适配器接口定义
 export interface DBAdapter {
   // 上传单个完整文件；waitUntil 可选，传入后 AI 分析将在后台异步执行
-  uploadFile(file: File | Blob | Uint8Array, metadata: FileMetadata, waitUntil?: (p: Promise<any>) => void): Promise<{ key: string }>;
-  uploadStream(stream: ReadableStream, metadata: FileMetadata, waitUntil?: (p: Promise<any>) => void, mimeType?: string): Promise<{ key: string }>;
+  uploadFile(
+    file: File | Blob | Uint8Array,
+    metadata: FileMetadata,
+    waitUntil?: (p: Promise<any>) => void
+  ): Promise<{ key: string }>;
+  uploadStream(
+    stream: ReadableStream,
+    metadata: FileMetadata,
+    waitUntil?: (p: Promise<any>) => void,
+    mimeType?: string
+  ): Promise<{ key: string }>;
   // 上传分片文件
   uploadChunk(
     key: string,
     chunkIndex: number,
     chunkFile: File | Blob,
-    waitUntil?: (promise: Promise<any>) => void,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<{ chunkIndex: number }>;
 
   // 获取文件，永远返回Response
@@ -28,6 +37,14 @@ export interface DBAdapter {
   getFileMetadataWithValue(key: string): Promise<{
     metadata: FileMetadata;
     value: string | null;
+  } | null>;
+
+  // 获取分片上传进度（聚合独立分片记录，避免并发覆盖）
+  getProgress(key: string): Promise<{
+    uploaded: number;
+    total: number;
+    complete: boolean;
+    uploadedIndices: number[];
   } | null>;
 
   // 将文件移入回收站

@@ -1,10 +1,20 @@
 import { DBAdapter } from ".";
 import { Chunk, chunkPrefix, FileMetadata, trashPrefix } from "@shared/types";
-import { extractKeyFromTrash, isUploadedChunk, streamToBlob } from "./shared-utils";
+import {
+  extractKeyFromTrash,
+  isUploadedChunk,
+  streamToBlob,
+  validateChunksForMerge,
+} from "./shared-utils";
 import { getUniqueFileId } from "../file";
 import { TEMP_CHUNK_TTL } from "types";
 import { TRASH_EXPIRATION_TTL } from "@shared/types";
-import { fail } from "@utils/response";
+
+const CHUNK_PART_PREFIX = "chunk_part:";
+
+type ChunkPartRecord = Chunk & {
+  thumbUrl?: string;
+};
 /**
  * 存储适配器基类
  * 提供通用的分片文件处理逻辑
@@ -22,14 +32,14 @@ export abstract class BaseAdapter implements DBAdapter {
   abstract uploadFile(
     file: File | Blob | Uint8Array,
     metadata: FileMetadata,
-    waitUntil?: (p: Promise<any>) => void,
+    waitUntil?: (p: Promise<any>) => void
   ): Promise<{ key: string }>;
 
   abstract uploadStream(
     stream: ReadableStream,
     metadata: FileMetadata,
     waitUntil?: (p: Promise<any>) => void,
-    mimeType?: string,
+    mimeType?: string
   ): Promise<{ key: string }>;
 
   abstract get(key: string, req?: Request): Promise<Response>;
@@ -83,7 +93,7 @@ export abstract class BaseAdapter implements DBAdapter {
     chunkFile: File | Blob | Uint8Array,
     parentKey: string,
     chunkIndex: number,
-    fileName?: string,
+    fileName?: string
   ): Promise<string | { chunkId: string; thumbUrl?: string }>;
 
   /**
@@ -101,13 +111,13 @@ export abstract class BaseAdapter implements DBAdapter {
     parentKey: string,
     tempChunkKey: string,
     chunkIndex: number,
-    fileName?: string,
+    fileName?: string
   ): Promise<void> {
     const kv = this.env[this.kvName];
 
     try {
       console.log(
-        `[consumeChunk] Processing chunk ${chunkIndex} for ${parentKey}`,
+        `[consumeChunk] Processing chunk ${chunkIndex} for ${parentKey}`
       );
 
       // 1. 从临时 KV 读取分片内容
@@ -126,7 +136,7 @@ export abstract class BaseAdapter implements DBAdapter {
         chunkFile,
         parentKey,
         chunkIndex,
-        fileName,
+        fileName
       );
 
       let chunkId: string;
@@ -141,23 +151,26 @@ export abstract class BaseAdapter implements DBAdapter {
 
       console.log(`[consumeChunk] Uploaded chunk ${chunkIndex}: ${chunkId}`);
 
-      // 4. 更新 KV metadata
-      await this.updateChunkInfo(
+      // 4. 将当前分片写入独立 KV key，避免并发覆写同一个 parentKey
+      await this.recordChunkPart(
         parentKey,
         chunkIndex,
         chunkId,
         chunkFile.size,
-        thumbUrl,
+        thumbUrl
       );
 
       // 5. 删除临时 KV
       await kv.delete(tempChunkKey);
 
+      // 6. 检查是否全部齐备；仅在齐备时幂等落盘到 parentKey
+      await this.reconcileChunkState(parentKey, { finalizeOnly: true });
+
       console.log(`[consumeChunk] Completed chunk ${chunkIndex}`);
     } catch (error) {
       console.error(
         `[consumeChunk] Error processing chunk ${chunkIndex}:`,
-        error,
+        error
       );
       // 即使出错也要删除临时 KV，避免堆积
       try {
@@ -178,9 +191,172 @@ export abstract class BaseAdapter implements DBAdapter {
    */
   protected getTempChunkId(parentKey: string, chunkIndex: number): string {
     const shortFileId =
-      parentKey.split("_")[1]?.slice(0, 16) ||
-      getUniqueFileId();
+      parentKey.split("_")[1]?.slice(0, 16) || getUniqueFileId();
     return `${chunkPrefix}${shortFileId}_${chunkIndex}`;
+  }
+
+  protected getChunkPartPrefix(parentKey: string): string {
+    return `${CHUNK_PART_PREFIX}${extractKeyFromTrash(parentKey)}:`;
+  }
+
+  protected getChunkPartKey(parentKey: string, chunkIndex: number): string {
+    return `${this.getChunkPartPrefix(parentKey)}${chunkIndex}`;
+  }
+
+  /**
+   * 为单个已完成分片写入独立记录（不同分片写不同 key，天然无并发覆写冲突）。
+   */
+  protected async recordChunkPart(
+    parentKey: string,
+    chunkIndex: number,
+    chunkId: string,
+    chunkSize: number,
+    thumbUrl?: string
+  ): Promise<void> {
+    const kv = this.env[this.kvName];
+    const record: ChunkPartRecord = {
+      idx: chunkIndex,
+      file_id: chunkId,
+      size: chunkSize,
+      ...(thumbUrl ? { thumbUrl } : {}),
+    };
+    await kv.put(
+      this.getChunkPartKey(parentKey, chunkIndex),
+      JSON.stringify(record),
+      {
+        expirationTtl: TEMP_CHUNK_TTL * 2,
+      }
+    );
+  }
+
+  /**
+   * 清理指定分片文件残留的独立 chunk_part 记录（幂等）。
+   */
+  protected async cleanupChunkParts(parentKey: string): Promise<void> {
+    const kv = this.env[this.kvName];
+    if (!kv) return;
+    try {
+      const prefix = this.getChunkPartPrefix(parentKey);
+      const listed = await kv.list({ prefix, limit: 100 });
+      const keys: Array<{ name: string }> = listed?.keys ?? [];
+      if (keys.length === 0) return;
+      await Promise.all(
+        keys.map((k) => kv.delete(k.name).catch(() => undefined))
+      );
+    } catch (error) {
+      console.warn(`[cleanupChunkParts] Failed for ${parentKey}:`, error);
+    }
+  }
+
+  /**
+   * 聚合 parentKey 中已有 chunks 与所有独立 chunk_part 记录。
+   * - 未全齐时仅返回聚合后的内存视图，不并发覆写 parentKey。
+   * - 全齐时一次性幂等写回 parentKey（转为永久条目）并清理临时 chunk_part 键。
+   */
+  public async reconcileChunkState(
+    key: string,
+    options?: { finalizeOnly?: boolean }
+  ): Promise<{
+    metadata: FileMetadata;
+    chunks: Chunk[];
+    complete: boolean;
+  } | null> {
+    const kv = this.env[this.kvName];
+    const item = await this.getFileMetadataWithValue(key);
+    if (!item?.metadata?.chunkInfo) {
+      return null;
+    }
+
+    const chunkInfo = {
+      ...item.metadata.chunkInfo,
+      uploadedIndices: [...(item.metadata.chunkInfo.uploadedIndices ?? [])],
+    };
+    const metadata: FileMetadata = {
+      ...item.metadata,
+      chunkInfo,
+    };
+
+    const chunkMap = new Map<number, Chunk>();
+    if (item.value) {
+      try {
+        const existingChunks: Chunk[] = JSON.parse(item.value);
+        for (const chunk of existingChunks) {
+          chunkMap.set(chunk.idx, chunk);
+        }
+      } catch (error) {
+        console.warn(
+          `[reconcileChunkState] Failed to parse existing chunks for ${key}:`,
+          error
+        );
+      }
+    }
+
+    const prefix = this.getChunkPartPrefix(key);
+    const listed = await kv.list({ prefix, limit: 100 });
+    const partKeys: string[] = (listed?.keys ?? []).map(
+      (k: { name: string }) => k.name
+    );
+
+    let thumbUrlFromParts: string | undefined;
+    let hasNewParts = false;
+
+    if (partKeys.length > 0) {
+      const rawParts = await Promise.all(
+        partKeys.map((partKey) => kv.get(partKey).catch(() => null))
+      );
+      for (const raw of rawParts) {
+        if (!raw || typeof raw !== "string") continue;
+        try {
+          const part = JSON.parse(raw) as ChunkPartRecord;
+          if (typeof part.idx === "number" && part.file_id) {
+            if (!chunkMap.has(part.idx)) {
+              hasNewParts = true;
+            }
+            chunkMap.set(part.idx, {
+              idx: part.idx,
+              file_id: part.file_id,
+              size: part.size,
+            });
+            if (part.thumbUrl && !thumbUrlFromParts) {
+              thumbUrlFromParts = part.thumbUrl;
+            }
+          }
+        } catch {
+          // 忽略格式异常的临时记录
+        }
+      }
+    }
+
+    const mergedChunks = Array.from(chunkMap.values()).sort(
+      (a, b) => a.idx - b.idx
+    );
+    const mergedIndices = mergedChunks.map((c) => c.idx);
+    const total = chunkInfo.total;
+    const validation = validateChunksForMerge(mergedChunks, total);
+    const complete = validation.valid;
+
+    chunkInfo.uploadedIndices = mergedIndices;
+    if (thumbUrlFromParts && !metadata.thumbUrl) {
+      metadata.thumbUrl = thumbUrlFromParts;
+    }
+
+    const parentAlreadyComplete =
+      item.metadata.chunkInfo.uploadedIndices?.length === total &&
+      !hasNewParts &&
+      partKeys.length === 0;
+
+    if (complete && !parentAlreadyComplete) {
+      await kv.put(key, JSON.stringify(mergedChunks), { metadata });
+      if (partKeys.length > 0) {
+        await Promise.all(
+          partKeys.map((partKey) => kv.delete(partKey).catch(() => undefined))
+        );
+      }
+    } else if (options?.finalizeOnly) {
+      return { metadata, chunks: mergedChunks, complete };
+    }
+
+    return { metadata, chunks: mergedChunks, complete };
   }
 
   /**
@@ -196,7 +372,7 @@ export abstract class BaseAdapter implements DBAdapter {
     key: string,
     chunkIndex: number,
     chunkFile: File | Blob,
-    waitUntil?: (promise: Promise<any>) => void,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<{ chunkIndex: number }> {
     const kv = this.env[this.kvName];
 
@@ -216,6 +392,10 @@ export abstract class BaseAdapter implements DBAdapter {
     if (isUploaded) {
       return { chunkIndex };
     }
+    const existingPart = await kv.get(this.getChunkPartKey(key, chunkIndex));
+    if (existingPart) {
+      return { chunkIndex };
+    }
 
     // 3. 将分片内容暂存到临时 KV（带过期时间）
     const tempChunkKey = this.getTempChunkId(key, chunkIndex);
@@ -228,7 +408,7 @@ export abstract class BaseAdapter implements DBAdapter {
       key,
       tempChunkKey,
       chunkIndex,
-      metadata.fileName,
+      metadata.fileName
     );
 
     if (waitUntil) {
@@ -249,23 +429,20 @@ export abstract class BaseAdapter implements DBAdapter {
     uploaded: number;
     total: number;
     complete: boolean;
+    uploadedIndices: number[];
   } | null> {
-    const item = await this.getFileMetadataWithValue(key);
-    if (!item) {
-      return null;
-    }
-    const { metadata } = item;
-
-    if (!metadata?.chunkInfo) {
+    const reconciled = await this.reconcileChunkState(key);
+    if (!reconciled?.metadata?.chunkInfo) {
       return null;
     }
 
-    const { chunkInfo } = metadata;
-    const uploaded = chunkInfo.uploadedIndices?.length;
+    const { chunkInfo } = reconciled.metadata;
+    const uploadedIndices = chunkInfo.uploadedIndices ?? [];
+    const uploaded = uploadedIndices.length;
     const total = chunkInfo.total;
-    const complete = uploaded === total;
+    const complete = reconciled.complete;
 
-    return { uploaded, total, complete };
+    return { uploaded, total, complete, uploadedIndices };
   }
 
   /**
@@ -285,78 +462,16 @@ export abstract class BaseAdapter implements DBAdapter {
   }
 
   /**
-   * 更新分片信息（使用重试机制避免并发冲突）
+   * 更新分片信息（内部改为独立分片记录 + 幂等聚合，避免并发覆盖）
    */
   protected async updateChunkInfo(
     key: string,
     chunkIndex: number,
     chunkId: string,
     chunkSize: number,
-    thumbUrl?: string,
+    thumbUrl?: string
   ): Promise<void> {
-    const kv = this.env[this.kvName];
-    const maxRetries = 3;
-
-    for (let i = 0; i < maxRetries; i++) {
-      try {
-        // 1. 获取最新状态
-        const item = await this.getFileMetadataWithValue(key);
-        if (!item) {
-          throw new Error(`[updateChunkInfo] File not found: ${key}`);
-        }
-
-        const { metadata, value } = item;
-        if (!metadata?.chunkInfo) {
-          throw new Error(`[updateChunkInfo] No metadata/chunkInfo for key: ${key}`);
-        }
-
-        const chunks: Chunk[] = value
-          ? JSON.parse(value)
-          : [];
-
-        // 2. 检查是否已上传
-        if (metadata.chunkInfo.uploadedIndices?.includes(chunkIndex)) {
-          console.log(
-            `[updateChunkInfo] Chunk ${chunkIndex} already uploaded, skipping`,
-          );
-          return;
-        }
-
-        // 3. 更新 uploadedIndices
-        if (!metadata.chunkInfo.uploadedIndices) {
-          metadata.chunkInfo.uploadedIndices = [];
-        }
-        metadata.chunkInfo.uploadedIndices.push(chunkIndex);
-
-        // 4. 更新 chunks 数组（存储在 value 中）
-        chunks.push({
-          idx: chunkIndex,
-          file_id: chunkId,
-          size: chunkSize,
-        });
-
-        // 如果有缩略图且元数据中没有，则更新
-        if (thumbUrl && !metadata.thumbUrl) {
-          metadata.thumbUrl = thumbUrl;
-        }
-
-        // 5. 写回 KV
-        await kv.put(key, JSON.stringify(chunks), { metadata });
-
-        console.log(
-          `[updateChunkInfo] Updated chunk ${chunkIndex} (attempt ${i + 1})`,
-        );
-        return;
-      } catch (error) {
-        console.error(`[updateChunkInfo] Attempt ${i + 1} failed:`, error);
-        if (i === maxRetries - 1) {
-          throw error;
-        }
-        // 指数退避
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.pow(2, i) * 100),
-        );
-      }
-    }
+    await this.recordChunkPart(key, chunkIndex, chunkId, chunkSize, thumbUrl);
+    await this.reconcileChunkState(key, { finalizeOnly: true });
   }
 }

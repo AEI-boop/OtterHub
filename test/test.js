@@ -460,6 +460,189 @@ describe("API Endpoints", function () {
         headers: { Authorization: `Bearer ${API_TOKEN}` },
       });
     });
+
+    it("Chunk concurrency: parallel chunk uploads preserve all indices and merge intact", async function () {
+      this.timeout(15000);
+      const parts = [
+        "chunk-0-alpha-",
+        "chunk-1-beta--",
+        "chunk-2-gamma-",
+        "chunk-3-delta!",
+      ];
+      const expectedText = parts.join("");
+      const totalSize = Buffer.byteLength(expectedText, "utf8");
+
+      const initRes = await fetch(`${API_URL}/upload/chunk/init`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          fileType: "doc",
+          fileName: "parallel-chunk-test.txt",
+          fileSize: totalSize,
+          totalChunks: parts.length,
+          tags: [],
+        }),
+      });
+      assert.equal(initRes.status, 200);
+      const initBody = await initRes.json();
+      assert.ok(initBody.success && initBody.data);
+      const key = initBody.data;
+
+      // 并发提交全部 4 个分片
+      const uploadResults = await Promise.all(
+        parts.map((content, idx) => {
+          const form = new NativeFormData();
+          form.append("key", key);
+          form.append("chunkIndex", String(idx));
+          form.append(
+            "chunkFile",
+            new Blob([content], { type: "application/octet-stream" }),
+            `part-${idx}`
+          );
+          return fetch(`${API_URL}/upload/chunk`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${API_TOKEN}` },
+            body: form,
+          });
+        })
+      );
+      for (const r of uploadResults) {
+        assert.equal(r.status, 200);
+      }
+
+      // 轮询确认所有分片已聚合落盘
+      let progress = null;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const pRes = await fetch(
+          `${API_URL}/upload/chunk/progress?key=${encodeURIComponent(key)}`,
+          { headers: { Authorization: `Bearer ${API_TOKEN}` } }
+        );
+        assert.equal(pRes.status, 200);
+        progress = (await pRes.json()).data;
+        if (progress?.complete) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(
+        progress?.complete,
+        `expected complete, got ${JSON.stringify(progress)}`
+      );
+      assert.deepEqual(progress.uploadedIndices, [0, 1, 2, 3]);
+
+      // 下载合并结果验证逐字节完整
+      const mergedRes = await fetch(`${API_URL}/file/${key}`, {
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(mergedRes.status, 200);
+      assert.equal(await mergedRes.text(), expectedText);
+
+      // 清理
+      const delRes = await fetch(`${API_URL}/file/${key}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(delRes.status, 200);
+    });
+
+    it("Privacy: private thumb2 enforces auth + no-store cache, anonymous /thumb rejected", async function () {
+      this.timeout(15000);
+      const tinyPng = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "base64"
+      );
+      const form = new NativeFormData();
+      form.append(
+        "file",
+        new Blob([tinyPng], { type: "image/png" }),
+        "private-thumb-test.png"
+      );
+      form.append("nsfw", "false");
+      form.append("tags", JSON.stringify(["private"]));
+      form.append(
+        "thumb",
+        new Blob([tinyPng], { type: "image/png" }),
+        "thumb.webp"
+      );
+
+      const upRes = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        body: form,
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(upRes.status, 200);
+      const fileKey = (await upRes.json()).data;
+
+      // 匿名访问私有缩略图 → 401
+      const anonThumb2 = await fetch(`${API_URL}/file/${fileKey}/thumb2`);
+      assert.equal(anonThumb2.status, 401);
+
+      // 鉴权访问私有缩略图 → 200 + private no-store 缓存头
+      const authThumb2 = await fetch(`${API_URL}/file/${fileKey}/thumb2`, {
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(authThumb2.status, 200);
+      const cc = authThumb2.headers.get("cache-control") || "";
+      assert.ok(
+        cc.includes("private") && cc.includes("no-store"),
+        `unexpected cache-control: ${cc}`
+      );
+
+      // 匿名访问无 fileKey 的旧式 /thumb 路由 → 401
+      const anonLegacyThumb = await fetch(
+        `${API_URL}/file/some-tg-thumb-id/thumb`
+      );
+      assert.equal(anonLegacyThumb.status, 401);
+
+      // 清理
+      await fetch(`${API_URL}/file/${fileKey}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+    });
+
+    it("KV guard: PATCH /:key/meta rejects UTF-8 metadata exceeding 1024 bytes with 400", async function () {
+      this.timeout(15000);
+      const form = new NativeFormData();
+      form.append(
+        "file",
+        new Blob(["meta-guard-test"], { type: "text/plain" }),
+        "meta-guard.txt"
+      );
+      form.append("nsfw", "false");
+      form.append("tags", "[]");
+      const upRes = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        body: form,
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(upRes.status, 200);
+      const fileKey = (await upRes.json()).data;
+
+      const patchRes = await fetch(`${API_URL}/file/${fileKey}/meta`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          fileName: "图".repeat(124) + ".txt",
+          desc: "描".repeat(300),
+        }),
+      });
+      assert.equal(patchRes.status, 400);
+      const patchBody = await patchRes.json();
+      assert.ok(
+        String(patchBody.message || "").includes("1024"),
+        `expected 1024-byte error message, got: ${JSON.stringify(patchBody)}`
+      );
+
+      await fetch(`${API_URL}/file/${fileKey}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+    });
   });
 
   // 删除

@@ -1,13 +1,16 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import {
-  ListFilesRequest,
-  ViewMode,
-} from "@/lib/types";
+import { ListFilesRequest, ViewMode } from "@/lib/types";
 import { getFileList } from "@/lib/api";
 import { getFileTypeFromKey } from "@/lib/utils/file";
 import { useFileUIStore } from "./ui";
-import { FileItem, FileMetadata, trashPrefix, FileType, TRASH_EXPIRATION_TTL } from "@shared/types";
+import {
+  FileItem,
+  FileMetadata,
+  trashPrefix,
+  FileType,
+  TRASH_EXPIRATION_TTL,
+} from "@shared/types";
 import { storeKey } from "..";
 
 type FileBucket = {
@@ -36,7 +39,8 @@ interface FileDataState {
   setActiveType: (type: FileType) => Promise<void>;
   fetchNextPage: () => Promise<void>;
   fetchBucket: (type: FileType) => Promise<void>;
-  
+  fetchAllRemaining: (type?: FileType) => Promise<void>;
+
   addFileLocal: (file: FileItem, fileType: FileType) => void;
   deleteFilesLocal: (names: string[]) => void;
   deleteFilesLocalByType: (names: string[], type: FileType) => void;
@@ -68,7 +72,11 @@ export const useFileDataStore = create<FileDataState>()(
       setActiveType: async (type) => {
         const { activeType } = get();
         const { viewMode } = useFileUIStore.getState();
-        if (activeType === FileType.Image && type !== FileType.Image && viewMode === ViewMode.Masonry) {
+        if (
+          activeType === FileType.Image &&
+          type !== FileType.Image &&
+          viewMode === ViewMode.Masonry
+        ) {
           useFileUIStore.setState({ viewMode: ViewMode.Grid });
         }
         set({ activeType: type });
@@ -100,9 +108,9 @@ export const useFileDataStore = create<FileDataState>()(
 
         try {
           const { itemsPerPage } = useFileUIStore.getState();
-          const params: ListFilesRequest = { 
+          const params: ListFilesRequest = {
             fileType: type,
-            limit: itemsPerPage.toString()
+            limit: itemsPerPage.toString(),
           };
           if (bucket.cursor) params.cursor = bucket.cursor;
 
@@ -114,7 +122,10 @@ export const useFileDataStore = create<FileDataState>()(
               buckets: {
                 ...state.buckets,
                 [type]: {
-                  items: bucket.cursor !== undefined ? mergeByName(prev.items, data.keys) : data.keys,
+                  items:
+                    bucket.cursor !== undefined
+                      ? mergeByName(prev.items, data.keys)
+                      : data.keys,
                   cursor: data.cursor,
                   hasMore: !data.list_complete,
                   loading: false,
@@ -129,6 +140,60 @@ export const useFileDataStore = create<FileDataState>()(
             buckets: {
               ...state.buckets,
               [type]: { ...bucket, loading: false, error: true },
+            },
+          }));
+        }
+      },
+
+      fetchAllRemaining: async (targetType) => {
+        const type = targetType ?? get().activeType;
+        const initial = get().buckets[type];
+        if (initial.loading || !initial.hasMore) return;
+
+        set((state) => ({
+          buckets: {
+            ...state.buckets,
+            [type]: { ...state.buckets[type], loading: true, error: false },
+          },
+        }));
+
+        try {
+          let cursor = get().buckets[type].cursor;
+          let hasMore = get().buckets[type].hasMore;
+          let accumulated = get().buckets[type].items;
+          const maxBatches = 20;
+
+          for (let i = 0; i < maxBatches && hasMore; i++) {
+            const params: ListFilesRequest = {
+              fileType: type,
+              limit: "1000",
+            };
+            if (cursor) params.cursor = cursor;
+
+            const data = await getFileList(params);
+            accumulated = mergeByName(accumulated, data.keys);
+            cursor = data.cursor;
+            hasMore = !data.list_complete && Boolean(data.cursor);
+          }
+
+          set((state) => ({
+            buckets: {
+              ...state.buckets,
+              [type]: {
+                items: accumulated,
+                cursor,
+                hasMore,
+                loading: false,
+                error: false,
+              },
+            },
+          }));
+        } catch (error) {
+          console.error(`Failed to fetch all remaining for ${type}:`, error);
+          set((state) => ({
+            buckets: {
+              ...state.buckets,
+              [type]: { ...state.buckets[type], loading: false, error: true },
             },
           }));
         }
@@ -168,20 +233,30 @@ export const useFileDataStore = create<FileDataState>()(
       deleteFilesLocal: (names: string[]) =>
         set((state) => {
           // 1. 更新 buckets
-          const newBuckets = Object.entries(state.buckets).reduce((acc, [type, bucket]) => {
-            acc[type as FileType] = {
-              ...bucket,
-              items: bucket.items.filter((item) => !names.includes(item.name)),
-            };
-            return acc;
-          }, {} as Record<FileType, FileBucket>);
+          const newBuckets = Object.entries(state.buckets).reduce(
+            (acc, [type, bucket]) => {
+              acc[type as FileType] = {
+                ...bucket,
+                items: bucket.items.filter(
+                  (item) => !names.includes(item.name)
+                ),
+              };
+              return acc;
+            },
+            {} as Record<FileType, FileBucket>
+          );
 
           // 2. 同步清理 selection
           const { selectedKeys } = useFileUIStore.getState();
-          const newSelectedKeys = Object.entries(selectedKeys).reduce((acc, [type, keys]) => {
-            acc[type as FileType] = keys.filter((key) => !names.includes(key));
-            return acc;
-          }, {} as Record<FileType, string[]>);
+          const newSelectedKeys = Object.entries(selectedKeys).reduce(
+            (acc, [type, keys]) => {
+              acc[type as FileType] = keys.filter(
+                (key) => !names.includes(key)
+              );
+              return acc;
+            },
+            {} as Record<FileType, string[]>
+          );
           useFileUIStore.setState({ selectedKeys: newSelectedKeys });
 
           return { buckets: newBuckets };
@@ -194,7 +269,9 @@ export const useFileDataStore = create<FileDataState>()(
             ...state.buckets,
             [type]: {
               ...state.buckets[type],
-              items: state.buckets[type].items.filter((item) => !names.includes(item.name)),
+              items: state.buckets[type].items.filter(
+                (item) => !names.includes(item.name)
+              ),
             },
           };
 
@@ -212,15 +289,18 @@ export const useFileDataStore = create<FileDataState>()(
 
       updateFileMetadata: (name, metadata) =>
         set((state) => {
-          const newBuckets = Object.entries(state.buckets).reduce((acc, [type, bucket]) => {
-            acc[type as FileType] = {
-              ...bucket,
-              items: bucket.items.map((item) =>
-                item.name === name ? { ...item, metadata } : item
-              ),
-            };
-            return acc;
-          }, {} as Record<FileType, FileBucket>);
+          const newBuckets = Object.entries(state.buckets).reduce(
+            (acc, [type, bucket]) => {
+              acc[type as FileType] = {
+                ...bucket,
+                items: bucket.items.map((item) =>
+                  item.name === name ? { ...item, metadata } : item
+                ),
+              };
+              return acc;
+            },
+            {} as Record<FileType, FileBucket>
+          );
           return { buckets: newBuckets };
         }),
     }),
@@ -243,5 +323,4 @@ export const useBucketItems = (type: FileType) =>
   useFileDataStore((s) => s.buckets[type].items);
 
 /** 获取所有 buckets（用于跨类型操作） */
-export const useFileBuckets = () =>
-  useFileDataStore((s) => s.buckets);
+export const useFileBuckets = () => useFileDataStore((s) => s.buckets);

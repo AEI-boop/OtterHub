@@ -1,21 +1,30 @@
-import { Hono } from 'hono';
-import { z } from 'zod';
-import { zValidator } from '@hono/zod-validator';
-import { FileType, FileMetadata, FileTag, chunkPrefix, MAX_FILENAME_LENGTH, MAX_FILE_SIZE, MAX_CHUNK_NUM } from '@shared/types';
-import { DBAdapterFactory } from '@utils/db-adapter';
-import { getUniqueFileId, buildKeyId, getFileExt } from '@utils/file';
-import { TEMP_CHUNK_TTL } from 'types';
-import type { Env } from '../../types/hono';
-import { fail, ok } from '@utils/response';
-import { normalizeUploadTags } from '@utils/upload-tags';
+import { Hono } from "hono";
+import { z } from "zod";
+import { zValidator } from "@hono/zod-validator";
+import {
+  FileType,
+  FileMetadata,
+  FileTag,
+  chunkPrefix,
+  MAX_FILENAME_LENGTH,
+  MAX_FILE_SIZE,
+  MAX_CHUNK_NUM,
+} from "@shared/types";
+import { DBAdapterFactory } from "@utils/db-adapter";
+import { getUniqueFileId, buildKeyId, getFileExt } from "@utils/file";
+import { TEMP_CHUNK_TTL } from "types";
+import type { Env } from "../../types/hono";
+import { fail, ok } from "@utils/response";
+import { normalizeUploadTags } from "@utils/upload-tags";
+import { fitMetadataToKvLimit } from "@utils/metadata-guard";
 
 export const chunkUploadRoutes = new Hono<{ Bindings: Env }>();
 
 // 初始化分片上传
 chunkUploadRoutes.post(
-  '/chunk/init',
+  "/chunk/init",
   zValidator(
-    'json',
+    "json",
     z.object({
       fileType: z.enum(FileType),
       fileName: z.string().min(1).max(MAX_FILENAME_LENGTH),
@@ -25,16 +34,21 @@ chunkUploadRoutes.post(
     })
   ),
   async (c) => {
-    const { fileType, fileName, fileSize, totalChunks, tags } = c.req.valid('json');
+    const { fileType, fileName, fileSize, totalChunks, tags } =
+      c.req.valid("json");
 
     if (fileSize > MAX_FILE_SIZE || totalChunks > MAX_CHUNK_NUM) {
       return fail(c, "File size exceeds the limit", 400);
     }
 
     const fileId = getUniqueFileId();
-    const key = buildKeyId(fileType, `${chunkPrefix}${fileId}`, getFileExt(fileName));
+    const key = buildKeyId(
+      fileType,
+      `${chunkPrefix}${fileId}`,
+      getFileExt(fileName)
+    );
 
-    const metadata: FileMetadata = {
+    const metadata = fitMetadataToKvLimit({
       fileName,
       fileSize,
       uploadedAt: Date.now(),
@@ -44,7 +58,7 @@ chunkUploadRoutes.post(
         total: totalChunks,
         uploadedIndices: [],
       },
-    };
+    });
 
     const kv = c.env.oh_file_url;
     await kv.put(key, "", { metadata, expirationTtl: TEMP_CHUNK_TTL });
@@ -54,30 +68,25 @@ chunkUploadRoutes.post(
 );
 
 chunkUploadRoutes.get(
-  '/chunk/progress',
+  "/chunk/progress",
   zValidator(
-    'query',
+    "query",
     z.object({
       key: z.string().min(1),
     })
   ),
   async (c) => {
-    const { key } = c.req.valid('query');
+    const { key } = c.req.valid("query");
 
     try {
-      const kv = c.env.oh_file_url;
-      const { value, metadata } = await kv.getWithMetadata<FileMetadata>(key);
+      const db = DBAdapterFactory.getAdapter(c.env);
+      const progress = await db.getProgress(key);
 
-      if (!metadata?.chunkInfo) {
-        return fail(c, 'Not a chunked file', 400);
+      if (!progress) {
+        return fail(c, "Not a chunked file", 400);
       }
 
-      const uploadedIndices = metadata.chunkInfo.uploadedIndices || [];
-      const total = metadata.chunkInfo.total || 0;
-      const uploaded = uploadedIndices.length;
-      const complete = total > 0 && uploaded === total;
-
-      return ok(c, { uploadedIndices, uploaded, total, complete });
+      return ok(c, progress);
     } catch (error: any) {
       console.error(`Get chunk progress error: ${error.message}`);
       return fail(c, error.message, 400);
@@ -86,26 +95,28 @@ chunkUploadRoutes.get(
 );
 
 // 上传分片
-chunkUploadRoutes.post(
-  '/chunk',
-  async (c) => {
-    try {
-      const formData = await c.req.formData();
-      const key = formData.get("key") as string;
-      const chunkIndex = parseInt(formData.get("chunkIndex") as string, 10);
-      const chunk = formData.get("chunkFile") as File;
+chunkUploadRoutes.post("/chunk", async (c) => {
+  try {
+    const formData = await c.req.formData();
+    const key = formData.get("key") as string;
+    const chunkIndex = parseInt(formData.get("chunkIndex") as string, 10);
+    const chunk = formData.get("chunkFile") as File;
 
-      if (!key || isNaN(chunkIndex) || !chunk) {
-        return fail(c, "Missing required parameters", 400);
-      }
-
-      const db = DBAdapterFactory.getAdapter(c.env);
-      const { chunkIndex: uploadedChunkIndex } = await db.uploadChunk(key, chunkIndex, chunk, c.executionCtx.waitUntil.bind(c.executionCtx));
-      
-      return ok(c, uploadedChunkIndex);
-    } catch (error: any) {
-      console.error(`Upload chunk error: ${error.message}`);
-      return fail(c, error.message, 400);
+    if (!key || isNaN(chunkIndex) || !chunk) {
+      return fail(c, "Missing required parameters", 400);
     }
+
+    const db = DBAdapterFactory.getAdapter(c.env);
+    const { chunkIndex: uploadedChunkIndex } = await db.uploadChunk(
+      key,
+      chunkIndex,
+      chunk,
+      c.executionCtx.waitUntil.bind(c.executionCtx)
+    );
+
+    return ok(c, uploadedChunkIndex);
+  } catch (error: any) {
+    console.error(`Upload chunk error: ${error.message}`);
+    return fail(c, error.message, 400);
   }
-);
+});

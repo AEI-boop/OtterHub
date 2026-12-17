@@ -5,6 +5,7 @@ import { saveThumb } from "@utils/thumb-store";
 import type { Env } from "../../types/hono";
 import { fail, ok } from "@utils/response";
 import { normalizeUploadTags, parseUploadTags } from "@utils/upload-tags";
+import { fitMetadataToKvLimit } from "@utils/metadata-guard";
 
 export const singleUploadRoutes = new Hono<{ Bindings: Env }>();
 
@@ -30,13 +31,13 @@ singleUploadRoutes.post("/", async (c) => {
       typeof rawTags === "string" ? parseUploadTags(rawTags) : undefined;
 
     const dbAdapter = DBAdapterFactory.getAdapter(c.env);
-    const metadata: FileMetadata = {
+    const metadata = fitMetadataToKvLimit({
       fileName,
       fileSize,
       uploadedAt: Date.now(),
       liked: false,
       tags: normalizeUploadTags(tags, { forceNsfw: isNsfw }),
-    };
+    });
     const { key } = await dbAdapter.uploadFile(
       uploadFile,
       metadata,
@@ -57,9 +58,14 @@ singleUploadRoutes.post("/", async (c) => {
       if (saved) {
         // metadata 已在 uploadFile 内写入 KV，此处覆盖一次以带上 thumbUrl
         const kv = c.env.oh_file_url;
-        const { value } = await kv.getWithMetadata<FileMetadata>(key);
+        const { value, metadata: latestMeta } =
+          await kv.getWithMetadata<FileMetadata>(key);
+        const mergedMeta = fitMetadataToKvLimit({
+          ...(latestMeta ?? metadata),
+          thumbUrl: `/file/${key}/thumb2`,
+        });
         await kv.put(key, value ?? "", {
-          metadata: { ...metadata, thumbUrl: `/file/${key}/thumb2` },
+          metadata: mergedMeta,
         });
       }
     }

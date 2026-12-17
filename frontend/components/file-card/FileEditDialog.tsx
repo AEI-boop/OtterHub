@@ -4,7 +4,14 @@ import { useState, useEffect } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { editMetadata, analyzeImage, getFileUrl } from "@/lib/api";
-import { FileItem, FileTag, MAX_FILENAME_LENGTH, MAX_DESC_LENGTH, FileType } from "@shared/types";
+import { API_URL } from "@/lib/api/config";
+import {
+  FileItem,
+  FileTag,
+  MAX_FILENAME_LENGTH,
+  MAX_DESC_LENGTH,
+  FileType,
+} from "@shared/types";
 import { compressImageFromUrl } from "@/lib/utils/file";
 import { Label } from "@radix-ui/react-dropdown-menu";
 import { TagSelector } from "@/components/TagSelector";
@@ -23,7 +30,11 @@ interface EditMetadataDialogProps {
   file: FileItem | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSuccess?: (metadata: { fileName: string; tags: FileTag[]; desc?: string }) => void;
+  onSuccess?: (metadata: {
+    fileName: string;
+    tags: FileTag[];
+    desc?: string;
+  }) => void;
 }
 
 export function FileEditDialog({
@@ -41,9 +52,10 @@ export function FileEditDialog({
 
   // 计算完整文件名长度
   const fullFileNameLength = baseName.length + extension.length;
-  
+
   // 验证状态
-  const isFileNameValid = baseName.trim().length > 0 && fullFileNameLength <= MAX_FILENAME_LENGTH;
+  const isFileNameValid =
+    baseName.trim().length > 0 && fullFileNameLength <= MAX_FILENAME_LENGTH;
   const isDescValid = desc.length <= MAX_DESC_LENGTH;
   const canSubmit = isFileNameValid && isDescValid;
 
@@ -55,7 +67,7 @@ export function FileEditDialog({
     if (file) {
       const fullFileName = file.metadata?.fileName || "";
       const lastDotIndex = fullFileName.lastIndexOf(".");
-      
+
       // 如果文件名中有点，且不是在开头（如 .gitignore），则分离扩展名
       if (lastDotIndex > 0) {
         setBaseName(fullFileName.substring(0, lastDotIndex));
@@ -64,7 +76,7 @@ export function FileEditDialog({
         setBaseName(fullFileName);
         setExtension("");
       }
-      
+
       setTags(file.metadata?.tags || []);
       setDesc(file.metadata?.desc || "");
     }
@@ -74,14 +86,19 @@ export function FileEditDialog({
   const handleAnalyzeImage = async () => {
     if (!file || isAnalyzing) return;
 
-    const imgUrl = file.metadata?.thumbUrl || getFileUrl(file.name);
+    const rawThumb = file.metadata?.thumbUrl;
+    const imgUrl = rawThumb
+      ? /^https?:\/\//i.test(rawThumb)
+        ? rawThumb
+        : `${API_URL}${rawThumb}`
+      : getFileUrl(file.name);
 
     setIsAnalyzing(true);
     try {
       const blob = await compressImageFromUrl(imgUrl);
       const result = await analyzeImage(file.name, blob);
       const newDesc = result.desc || "";
-      
+
       // 如果超过长度限制，截断
       if (newDesc.length > MAX_DESC_LENGTH) {
         setDesc(newDesc.slice(0, MAX_DESC_LENGTH));
@@ -169,8 +186,20 @@ export function FileEditDialog({
               )}
             </div>
             <div className="flex justify-between items-center text-xs">
-              <span className={!isFileNameValid && baseName ? "text-red-400" : "text-foreground/40"}>
-                {baseName.trim() ? (fullFileNameLength > MAX_FILENAME_LENGTH ? `文件名过长：${fullFileNameLength} / ${MAX_FILENAME_LENGTH}` : "") : (baseName ? "文件名不能为空" : "")}
+              <span
+                className={
+                  !isFileNameValid && baseName
+                    ? "text-red-400"
+                    : "text-foreground/40"
+                }
+              >
+                {baseName.trim()
+                  ? fullFileNameLength > MAX_FILENAME_LENGTH
+                    ? `文件名过长：${fullFileNameLength} / ${MAX_FILENAME_LENGTH}`
+                    : ""
+                  : baseName
+                    ? "文件名不能为空"
+                    : ""}
               </span>
             </div>
           </div>
@@ -221,7 +250,9 @@ export function FileEditDialog({
               rows={3}
             />
             <div className="flex justify-end text-xs">
-              <span className={`${desc.length > MAX_DESC_LENGTH ? "text-red-400" : "text-foreground/40"}`}>
+              <span
+                className={`${desc.length > MAX_DESC_LENGTH ? "text-red-400" : "text-foreground/40"}`}
+              >
                 {desc.length}/{MAX_DESC_LENGTH}
               </span>
             </div>
