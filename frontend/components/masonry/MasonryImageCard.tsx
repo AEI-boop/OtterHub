@@ -3,7 +3,6 @@
 import { useFileUIStore } from "@/stores/file";
 import { FileItem, FileType } from "@shared/types";
 import { getFileUrl } from "@/lib/api";
-import { API_URL } from "@/lib/api/config";
 import { shouldBlur, shouldLoadImage } from "@/lib/utils";
 import { PhotoView } from "react-photo-view";
 import { cn } from "@/lib/utils";
@@ -31,17 +30,11 @@ export function MasonryImageCard({ file }: MasonryImageCardProps) {
   const load = shouldLoad || forceLoadFiles.includes(file.name);
 
   const imageUrl = getFileUrl(file.name);
-  const rawThumb = file.metadata?.thumbUrl;
-  const displayUrl = rawThumb
-    ? /^https?:\/\//i.test(rawThumb)
-      ? rawThumb
-      : `${API_URL}${rawThumb}`
-    : imageUrl;
 
-  // 图片内容 - 列表优先用缩略图省流，点击 PhotoView 仍查看原图
+  // 图片内容 - 让图片自然渲染，保持原始宽高比
   const imgContent = load ? (
     <img
-      src={displayUrl}
+      src={imageUrl}
       alt={file.metadata?.fileName}
       loading="lazy"
       decoding="async"

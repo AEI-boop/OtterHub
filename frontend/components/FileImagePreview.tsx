@@ -8,7 +8,6 @@ import { useFileUIStore } from "@/stores/file";
 
 interface FileImagePreviewProps {
   src: string;
-  thumbSrc?: string;
   alt?: string;
   fileKey: string;
   shouldLoad: boolean;
@@ -51,7 +50,6 @@ export function PhotoToolbar({ rotate, onRotate, scale, onScale }: any) {
 
 export function FileImagePreview({
   src,
-  thumbSrc,
   alt,
   fileKey,
   shouldLoad,
@@ -61,11 +59,10 @@ export function FileImagePreview({
 }: FileImagePreviewProps) {
   const { forceLoadFiles, addForceLoadFile } = useFileUIStore();
   const isLoaded = shouldLoad || forceLoadFiles.includes(fileKey);
-  const displaySrc = thumbSrc || src;
 
   const img = isLoaded ? (
     <img
-      src={displaySrc}
+      src={src}
       alt={alt}
       loading="lazy"
       decoding="async"
