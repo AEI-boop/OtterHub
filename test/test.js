@@ -645,6 +645,117 @@ describe("API Endpoints", function () {
     });
   });
 
+  // 页面鉴权门（消除未登录先看到空界面）+ GitHub OAuth
+  describe("Page gate & GitHub OAuth", function () {
+    it("GET / without auth cookie redirects to /login (302, no unauthenticated HTML flash)", async function () {
+      const res = await fetch(`${API_URL}/`, {
+        redirect: "manual",
+        headers: { Accept: "text/html" },
+      });
+      assert.equal(res.status, 302);
+      const location = res.headers.get("Location") || "";
+      assert.ok(
+        location.startsWith("/login"),
+        `expected redirect to /login, got ${location}`
+      );
+    });
+
+    it("GET / with valid auth cookie serves HTML 200", async function () {
+      const res = await fetch(`${API_URL}/`, {
+        redirect: "manual",
+        headers: { Accept: "text/html", Cookie: authCookie },
+      });
+      assert.equal(res.status, 200);
+      const contentType = res.headers.get("Content-Type") || "";
+      assert.ok(
+        contentType.includes("text/html"),
+        `expected text/html, got ${contentType}`
+      );
+    });
+
+    it("GET /login stays accessible without auth cookie", async function () {
+      const res = await fetch(`${API_URL}/login`, {
+        redirect: "manual",
+        headers: { Accept: "text/html" },
+      });
+      assert.equal(res.status, 200);
+    });
+
+    it("GET /s (share page) stays public without auth cookie", async function () {
+      const res = await fetch(`${API_URL}/s`, {
+        redirect: "manual",
+        headers: { Accept: "text/html" },
+      });
+      assert.equal(res.status, 200);
+    });
+
+    it("GET /auth/providers reports enabled login methods without leaking secrets", async function () {
+      const res = await fetch(`${API_URL}/auth/providers`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.ok(body.success);
+      assert.equal(body.data.password, true);
+      assert.equal(body.data.github, false);
+      assert.equal(body.data.google, false);
+    });
+
+    it("GET /index.html without auth cookie also redirects to /login", async function () {
+      const res = await fetch(`${API_URL}/index.html`, {
+        redirect: "manual",
+        headers: { Accept: "text/html" },
+      });
+      assert.equal(res.status, 302);
+      const location = res.headers.get("Location") || "";
+      assert.ok(
+        location.startsWith("/login"),
+        `expected redirect to /login, got ${location}`
+      );
+    });
+
+    it("GET /auth/github fails closed when GitHub OAuth is not configured", async function () {
+      const res = await fetch(`${API_URL}/auth/github`, {
+        redirect: "manual",
+      });
+      assert.equal(res.status, 503);
+    });
+
+    it("GET /auth/github/callback rejects bad state and never silently authenticates", async function () {
+      const res = await fetch(
+        `${API_URL}/auth/github/callback?code=x&state=wrong`,
+        {
+          redirect: "manual",
+          headers: { Cookie: "gh_oauth_state=other" },
+        }
+      );
+      // 未配置 GitHub 时 503（fail closed）；配置后 state 不匹配必须 400，绝不重定向到首页
+      assert.ok(
+        [400, 503].includes(res.status),
+        `unexpected status ${res.status}`
+      );
+    });
+
+    it("GET /auth/google fails closed when Google OAuth is not configured", async function () {
+      const res = await fetch(`${API_URL}/auth/google`, {
+        redirect: "manual",
+      });
+      assert.equal(res.status, 503);
+    });
+
+    it("GET /auth/google/callback rejects bad state and never silently authenticates", async function () {
+      const res = await fetch(
+        `${API_URL}/auth/google/callback?code=x&state=wrong`,
+        {
+          redirect: "manual",
+          headers: { Cookie: "gg_oauth_state=other" },
+        }
+      );
+      assert.ok(
+        [400, 503].includes(res.status),
+        `unexpected status ${res.status}`
+      );
+    });
+  });
+
   // 删除
   describe("DELETE /file/:key", function () {
     it("should delete the uploaded file successfully", async function () {

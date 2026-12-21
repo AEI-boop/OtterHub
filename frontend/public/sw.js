@@ -1,7 +1,6 @@
-const CACHE_NAME = "otterhub-shell-v1";
+const CACHE_NAME = "otterhub-shell-v2";
 const OFFLINE_URL = "/offline.html";
 const PRECACHE_URLS = [
-  "/",
   "/login",
   OFFLINE_URL,
   "/manifest.webmanifest",
@@ -14,22 +13,28 @@ const PRECACHE_URLS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => self.skipWaiting()),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-          return Promise.resolve(false);
-        }),
-      ),
-    ).then(() => self.clients.claim()),
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.map((key) => {
+            if (key !== CACHE_NAME) {
+              return caches.delete(key);
+            }
+            return Promise.resolve(false);
+          })
+        )
+      )
+      .then(() => self.clients.claim())
   );
 });
 
@@ -54,17 +59,22 @@ function isStaticAsset(requestUrl, request) {
 
 async function handleNavigation(request) {
   const cache = await caches.open(CACHE_NAME);
+  const requestUrl = new URL(request.url);
+  const isProtectedShell =
+    requestUrl.pathname === "/" || requestUrl.pathname === "/index.html";
 
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    if (response.ok && !response.redirected && !isProtectedShell) {
       cache.put(request, response.clone());
     }
     return response;
   } catch (error) {
-    const cachedPage = await cache.match(request);
-    if (cachedPage) {
-      return cachedPage;
+    if (!isProtectedShell) {
+      const cachedPage = await cache.match(request);
+      if (cachedPage) {
+        return cachedPage;
+      }
     }
 
     const offlinePage = await cache.match(OFFLINE_URL);
@@ -81,11 +91,13 @@ async function handleStaticAsset(request) {
   const cached = await cache.match(request);
 
   if (cached) {
-    void fetch(request).then((response) => {
-      if (response.ok) {
-        cache.put(request, response.clone());
-      }
-    }).catch(() => undefined);
+    void fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          cache.put(request, response.clone());
+        }
+      })
+      .catch(() => undefined);
 
     return cached;
   }
