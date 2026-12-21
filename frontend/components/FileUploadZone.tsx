@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -31,6 +31,32 @@ import {
 } from "@shared/types";
 import { useGeneralSettingsStore } from "@/stores/general-store";
 import { MAX_CONCURRENTS } from "@/lib/types";
+
+/**
+ * 剪贴板文件命名：截图/系统剪贴板里的文件通常叫 image.png 或没有名字，
+ * 直接复用会互相覆盖，这里生成带时间戳的唯一文件名（保留真实扩展名）。
+ */
+function nameClipboardFile(file: File, index: number): File {
+  const genericNames = new Set(["", "image.png", "blob", "file"]);
+  const hasUsefulName =
+    file.name &&
+    !genericNames.has(file.name.toLowerCase()) &&
+    !/^image\.\w+$/i.test(file.name);
+
+  if (hasUsefulName) return file;
+
+  const rawExt = (file.type.split("/")[1] || "png").toLowerCase();
+  const ext =
+    rawExt === "jpeg" ? "jpg" : rawExt.replace(/[^a-z0-9]/g, "") || "png";
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+  return new File([file], `clipboard_${ts}_${index}.${ext}`, {
+    type: file.type,
+    lastModified: file.lastModified,
+  });
+}
 
 export function FileUploadZone() {
   const addFileLocal = useFileDataStore((s) => s.addFileLocal);
@@ -320,6 +346,43 @@ export function FileUploadZone() {
     processFiles(fileArray);
   };
 
+  /**
+   * 粘贴上传：监听页面 paste 事件，把剪贴板中的文件（截图/复制的图片）
+   * 交给与拖拽完全一致的上传管线。输入框/文本域里的正常文字粘贴不受影响。
+   */
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const items = e.clipboardData?.items;
+      if (!items?.length) return;
+
+      const files: File[] = [];
+      for (const item of items) {
+        if (item.kind !== "file") continue;
+        const blob = item.getAsFile();
+        if (blob) files.push(blob);
+      }
+      if (!files.length) return;
+
+      e.preventDefault();
+      const named = files.map((f, i) => nameClipboardFile(f, i));
+      toast.info(`正在上传 ${named.length} 个剪贴板文件...`);
+      processFiles(named);
+    };
+
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [processFiles]);
+
   return (
     <div className="mb-6">
       <div
@@ -361,7 +424,7 @@ export function FileUploadZone() {
         >
           {isDragging
             ? "Drop files to upload"
-            : "Drag & drop files here, or click to browse"}
+            : "Drag & drop files here, click to browse, or paste (Ctrl+V)"}
         </p>
 
         <input
