@@ -205,6 +205,28 @@ export interface ShareMetaResponse {
 export const MAX_FILENAME_LENGTH = 128; // 最大文件名长度（包括扩展名）
 export const MAX_DESC_LENGTH = 300; // 最大描述长度
 
+// === AI 图片分析接口配置 ===
+
+export type AiProvider = "workers-ai" | "openai-compatible";
+
+export interface AiSettings {
+  provider: AiProvider; // 默认 workers-ai（Cloudflare 内置）
+  apiUrl?: string; // OpenAI 兼容接口地址（基础地址或完整 /chat/completions）
+  model?: string; // 模型名称
+}
+
+export interface AiSettingsView extends AiSettings {
+  hasApiKey: boolean; // 只读：是否已保存 API Key（不返回明文）
+}
+
+export interface AiSettingsUpdate {
+  provider: AiProvider;
+  apiUrl?: string;
+  model?: string;
+  apiKey?: string; // 留空表示保持已保存的 Key
+  clearApiKey?: boolean; // 清除已保存的 Key
+}
+
 export const MAX_CHUNK_SIZE = 20 * 1024 * 1024; // 20MB, TG BOT API 可供下载的最大文件大小为20MB
 
 // 打包分享最大文件数量限制（防止 Cloudflare Worker CPU 超时）

@@ -16,6 +16,8 @@ import {
   AlertCircle,
   Sparkles,
   Webhook,
+  Loader2,
+  KeyRound,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -40,8 +42,16 @@ import {
 import { TagSelector } from "@/components/TagSelector";
 import { SafeModeToggle } from "@/components/SafeModeToggle";
 import { ImageLoadModeToggle } from "@/components/ImageLoadModeToggle";
-import { ImageLoadMode } from "@shared/types";
+import { ImageLoadMode, AiProvider } from "@shared/types";
 import { telegramWebhookApi } from "@/lib/api/telegram";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { aiSettingsApi } from "@/lib/api";
 
 const SettingCard = ({ icon: Icon, iconColor, title, desc, children }: any) => (
   <Card className="border border-border/40 shadow-sm bg-muted/10 backdrop-blur-sm rounded-2xl overflow-hidden">
@@ -108,6 +118,102 @@ export function GeneralTab({
   const [isDirLoading, setIsDirLoading] = useState(false);
   const [supportsFsApi, setSupportsFsApi] = useState(false);
   const dataSaverThreshold = store?.dataSaverThreshold;
+
+  // AI 图片分析接口配置
+  const [aiProvider, setAiProvider] = useState<AiProvider>("workers-ai");
+  const [aiUrl, setAiUrl] = useState("");
+  const [aiModel, setAiModel] = useState("");
+  const [aiKey, setAiKey] = useState("");
+  const [aiHasKey, setAiHasKey] = useState(false);
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiTesting, setAiTesting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    aiSettingsApi
+      .get()
+      .then((cfg) => {
+        if (!active) return;
+        setAiProvider(
+          cfg.provider === "openai-compatible"
+            ? "openai-compatible"
+            : "workers-ai"
+        );
+        setAiUrl(cfg.apiUrl || "");
+        setAiModel(cfg.model || "");
+        setAiHasKey(Boolean(cfg.hasApiKey));
+      })
+      .catch(() => {
+        // 未登录或读取失败时保持默认值
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const aiErrorText = (e: any) => {
+    const raw = e?.message || "";
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed?.message || raw || "操作失败";
+    } catch {
+      return raw || "操作失败";
+    }
+  };
+
+  const handleSaveAi = async () => {
+    setAiSaving(true);
+    try {
+      const view = await aiSettingsApi.update({
+        provider: aiProvider,
+        apiUrl: aiUrl,
+        model: aiModel,
+        apiKey: aiKey || undefined,
+      });
+      setAiHasKey(Boolean(view.hasApiKey));
+      setAiKey("");
+      toast.success("AI 接口配置已保存");
+    } catch (e: any) {
+      toast.error(aiErrorText(e));
+    } finally {
+      setAiSaving(false);
+    }
+  };
+
+  const handleTestAi = async () => {
+    setAiTesting(true);
+    try {
+      const result = await aiSettingsApi.test({
+        provider: aiProvider,
+        apiUrl: aiUrl,
+        model: aiModel,
+        apiKey: aiKey || undefined,
+      });
+      toast.success(result?.message || "连接成功");
+    } catch (e: any) {
+      toast.error(aiErrorText(e));
+    } finally {
+      setAiTesting(false);
+    }
+  };
+
+  const handleClearAiKey = async () => {
+    setAiSaving(true);
+    try {
+      const view = await aiSettingsApi.update({
+        provider: aiProvider,
+        apiUrl: aiUrl,
+        model: aiModel,
+        clearApiKey: true,
+      });
+      setAiHasKey(Boolean(view.hasApiKey));
+      toast.success("已清除 API Key");
+    } catch (e: any) {
+      toast.error(aiErrorText(e));
+    } finally {
+      setAiSaving(false);
+    }
+  };
 
   // 初始化 FsApi & 读取目录
   useEffect(() => {
@@ -544,6 +650,122 @@ export function GeneralTab({
                   </div>
                 )}
             </div>
+          </div>
+        </SettingCard>
+
+        {/* 3. AI 图片分析接口 */}
+        <SettingCard
+          icon={Sparkles}
+          iconColor="text-fuchsia-500"
+          title="AI 图片分析接口"
+          desc="上传图片后生成描述；默认使用 Workers AI，也可配置 OpenAI 兼容接口"
+        >
+          <div className="flex flex-col space-y-3">
+            <SettingItem title="接口提供方">
+              <Select
+                value={aiProvider}
+                onValueChange={(value) => setAiProvider(value as AiProvider)}
+              >
+                <SelectTrigger className="w-56 h-9 text-xs rounded-lg bg-background/50">
+                  <SelectValue placeholder="选择接口提供方" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="workers-ai">Workers AI（内置）</SelectItem>
+                  <SelectItem value="openai-compatible">
+                    OpenAI 兼容接口
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingItem>
+
+            {aiProvider === "openai-compatible" && (
+              <>
+                <div className="grid gap-1.5">
+                  <Label className="text-xs text-muted-foreground">
+                    API 地址
+                  </Label>
+                  <Input
+                    value={aiUrl}
+                    onChange={(e) => setAiUrl(e.target.value)}
+                    placeholder="https://api.openai.com/v1（或完整 /chat/completions 地址）"
+                    className="h-9 text-xs rounded-lg bg-background/50"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label className="text-xs text-muted-foreground">
+                    模型名称
+                  </Label>
+                  <Input
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    placeholder="例如 gpt-4o-mini"
+                    className="h-9 text-xs rounded-lg bg-background/50"
+                  />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label className="text-xs text-muted-foreground flex items-center gap-1.5">
+                    <KeyRound className="h-3 w-3" />
+                    API Key
+                    {aiHasKey && (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        （已保存）
+                      </span>
+                    )}
+                  </Label>
+                  <Input
+                    type="password"
+                    value={aiKey}
+                    onChange={(e) => setAiKey(e.target.value)}
+                    placeholder={aiHasKey ? "留空保持不变" : "sk-..."}
+                    autoComplete="off"
+                    className="h-9 text-xs rounded-lg bg-background/50"
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                onClick={handleSaveAi}
+                disabled={aiSaving}
+                className="h-9"
+              >
+                {aiSaving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                保存 AI 配置
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleTestAi}
+                disabled={aiTesting}
+                className="h-9"
+              >
+                {aiTesting ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="mr-2 h-4 w-4" />
+                )}
+                测试连接
+              </Button>
+              {aiHasKey && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleClearAiKey}
+                  disabled={aiSaving}
+                  className="h-9 text-destructive"
+                >
+                  清除 API Key
+                </Button>
+              )}
+            </div>
+
+            <HintBox icon={Info} variant="info">
+              密钥只保存在服务端
+              KV，接口不会回显明文；留空保存会保留已存密钥。API 地址仅允许公网
+              http(s) 地址，兼容 OpenAI chat/completions 格式。
+            </HintBox>
           </div>
         </SettingCard>
 

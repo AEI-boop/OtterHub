@@ -1,7 +1,12 @@
-import { GeneralSettings, WallpaperConfigs } from "@shared/types";
+import {
+  GeneralSettings,
+  WallpaperConfigs,
+  AiSettingsView,
+  AiSettingsUpdate,
+} from "@shared/types";
 
-import { client } from './client';
-import { unwrap } from './config';
+import { client } from "./client";
+import { unwrap } from "./config";
 
 export function createSettingsApi<T>(key: string) {
   const api = (client.settings as any)[key];
@@ -21,8 +26,23 @@ export function createSettingsApi<T>(key: string) {
   };
 }
 
-export const generalSettingsApi =
-  createSettingsApi<GeneralSettings>('general');
+export const generalSettingsApi = createSettingsApi<GeneralSettings>("general");
 
 export const wallpaperConfigsApi =
-  createSettingsApi<WallpaperConfigs>('wallpaper');
+  createSettingsApi<WallpaperConfigs>("wallpaper");
+
+export const aiSettingsApi = {
+  get(): Promise<AiSettingsView> {
+    return unwrap<AiSettingsView>((client.settings as any).ai.$get());
+  },
+
+  update(data: AiSettingsUpdate): Promise<AiSettingsView> {
+    return unwrap<AiSettingsView>(
+      (client.settings as any).ai.$post({ json: data })
+    );
+  },
+
+  test(data?: AiSettingsUpdate): Promise<{ ok: boolean; message?: string }> {
+    return unwrap((client.settings as any).ai.test.$post({ json: data ?? {} }));
+  },
+};

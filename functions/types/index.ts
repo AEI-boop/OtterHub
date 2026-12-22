@@ -2,12 +2,13 @@
 
 // Cloudflare 配置
 export enum CF {
-  KV_NAME = 'oh_file_url',
-  R2_BUCKET = 'oh_file_r2',
+  KV_NAME = "oh_file_url",
+  R2_BUCKET = "oh_file_r2",
 
   // KV key
-  SETTINGS_KEY = 'oh_settings', //  通用设置
-  WALLPAPER_CONFIG_KEY = 'oh_wallpaper_config', // 壁纸数据存储
+  SETTINGS_KEY = "oh_settings", //  通用设置
+  WALLPAPER_CONFIG_KEY = "oh_wallpaper_config", // 壁纸数据存储
+  AI_CONFIG_KEY = "oh_ai_config", // AI 图片分析接口配置（含 API Key，读取时须脱敏）
 }
 
 // == 常量

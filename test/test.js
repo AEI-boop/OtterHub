@@ -849,6 +849,127 @@ describe("API Endpoints", function () {
     });
   });
 
+  describe("AI settings API", function () {
+    it("requires auth to read or update AI config", async function () {
+      const getRes = await fetch(`${API_URL}/settings/ai`);
+      assert.equal(getRes.status, 401);
+      const postRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "workers-ai" }),
+      });
+      assert.equal(postRes.status, 401);
+    });
+
+    it("stores custom AI config without echoing API key and preserves key when omitted", async function () {
+      this.timeout(10000);
+      const auth = { Cookie: authCookie, "Content-Type": "application/json" };
+
+      const initial = await (
+        await fetch(`${API_URL}/settings/ai`, {
+          headers: { Cookie: authCookie },
+        })
+      ).json();
+      assert.ok(initial.success);
+      assert.equal(initial.data.hasApiKey, false);
+
+      // 拒绝内网/非法 API 地址
+      const badRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "http://127.0.0.1:1234/v1",
+          model: "test-model",
+          apiKey: "sk-test-secret",
+        }),
+      });
+      assert.equal(badRes.status, 400);
+
+      // 测试连接同样拒绝内网地址
+      const badTestRes = await fetch(`${API_URL}/settings/ai/test`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "http://127.0.0.1:1234/v1",
+          model: "test-model",
+        }),
+      });
+      assert.equal(badTestRes.status, 400);
+
+      // 保存自定义接口
+      const saveRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "https://api.example.com/v1",
+          model: "test-model",
+          apiKey: "sk-test-secret",
+        }),
+      });
+      assert.equal(saveRes.status, 200);
+      const saveBody = await saveRes.json();
+      assert.equal(saveBody.data.hasApiKey, true);
+      assert.ok(
+        !JSON.stringify(saveBody).includes("sk-test-secret"),
+        "save response must not echo API key"
+      );
+      assert.ok(!("apiKey" in saveBody.data), "apiKey must not be in response");
+
+      // 读取不回显密钥
+      const getBody = await (
+        await fetch(`${API_URL}/settings/ai`, {
+          headers: { Cookie: authCookie },
+        })
+      ).json();
+      assert.equal(getBody.data.provider, "openai-compatible");
+      assert.equal(getBody.data.apiUrl, "https://api.example.com/v1");
+      assert.equal(getBody.data.model, "test-model");
+      assert.equal(getBody.data.hasApiKey, true);
+      assert.ok(!JSON.stringify(getBody).includes("sk-test-secret"));
+
+      // 留空 apiKey 保存 → 保留原密钥
+      const keepRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "https://api.example.com/v1",
+          model: "test-model-2",
+          apiKey: "",
+        }),
+      });
+      assert.equal(keepRes.status, 200);
+      assert.equal((await keepRes.json()).data.hasApiKey, true);
+
+      // clearApiKey → 清除密钥
+      const clearRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "https://api.example.com/v1",
+          model: "test-model-2",
+          clearApiKey: true,
+        }),
+      });
+      assert.equal(clearRes.status, 200);
+      assert.equal((await clearRes.json()).data.hasApiKey, false);
+
+      // 恢复默认 workers-ai
+      const resetRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ provider: "workers-ai" }),
+      });
+      assert.equal(resetRes.status, 200);
+      const resetBody = await resetRes.json();
+      assert.equal(resetBody.data.provider, "workers-ai");
+    });
+  });
+
   // 删除
   describe("DELETE /file/:key", function () {
     it("should delete the uploaded file successfully", async function () {

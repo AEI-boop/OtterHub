@@ -1,6 +1,11 @@
 import { FileMetadata, MAX_DESC_LENGTH } from "@shared/types";
 import { buildTgFileUrl, getTgFilePath } from "@utils/db-adapter/tg-tools";
 import { fitMetadataToKvLimit } from "@utils/metadata-guard";
+import { getStoredAiConfig } from "./config";
+import { analyzeImageWithCustomApi } from "./custom-api";
+import { toImageDataUri } from "./image-data";
+
+export { toImageDataUri } from "./image-data";
 
 type WorkersAI = {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
@@ -13,6 +18,7 @@ type AIEnv = {
 };
 
 type KVWithMetadata = {
+  get(key: string): Promise<unknown>;
   put(key: string, value: unknown, opts?: unknown): Promise<void>;
   getWithMetadata<T = unknown>(
     key: string
@@ -40,25 +46,6 @@ export const AI_OUTPUT_PROMPT =
   "Return precise, comma-separated image tags. " +
   "Priority: subject > action > style > scene. " +
   "No generic words, no duplicates, no sentences. Only pure keywords.";
-
-/**
- * 将图片字节安全转换为 base64 data URI（分块编码，避免大数组展开触发调用栈溢出）。
- */
-export function toImageDataUri(
-  buffer: ArrayBuffer,
-  mimeType = "image/jpeg"
-): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  const safeMime =
-    mimeType && mimeType.startsWith("image/") ? mimeType : "image/jpeg";
-  return `data:${safeMime};base64,${btoa(binary)}`;
-}
 
 /**
  * 构造 Moondream 3.1 图像分析请求参数。
@@ -183,9 +170,15 @@ export async function analyzeImageAndEnrich(
   file: File | Blob,
   source: AIImageSource = {}
 ): Promise<void> {
-  if (!env.AI) return;
-
   try {
+    const aiConfig = await getStoredAiConfig(kv);
+    const useCustomApi =
+      aiConfig.provider === "openai-compatible" &&
+      Boolean(aiConfig.apiUrl && aiConfig.model);
+
+    // 自定义接口可用时优先使用；否则需要 Workers AI 绑定
+    if (!useCustomApi && !env.AI) return;
+
     const buffer = await resolveAnalysisBuffer(env, file, source);
     if (!buffer) {
       console.warn(
@@ -194,10 +187,16 @@ export async function analyzeImageAndEnrich(
       return;
     }
 
-    const result = await env.AI.run(
-      AI_MODEL,
-      buildImageAnalysisInputs(buffer, file.type || "image/jpeg")
-    );
+    const mimeType = file.type || "image/jpeg";
+    const result = useCustomApi
+      ? await analyzeImageWithCustomApi(
+          aiConfig,
+          buffer,
+          mimeType,
+          AI_OUTPUT_PROMPT,
+          AI_MAX_TOKENS
+        )
+      : await env.AI!.run(AI_MODEL, buildImageAnalysisInputs(buffer, mimeType));
 
     const desc = normalizeDesc(extractImageDesc(result));
     if (!desc) return;
