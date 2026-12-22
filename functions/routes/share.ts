@@ -89,6 +89,37 @@ async function getKVData<T>(kv: KVNamespace, key: string): Promise<T | null> {
   }
 }
 
+/**
+ * 分享访问统计：累加访问次数并记录最近访问时间。
+ * - 覆盖写入时必须复用原分享的剩余有效期，否则会把临时分享写成永久有效。
+ * - 统计写入失败不影响分享访问本身。
+ */
+async function recordShareVisit(
+  kv: KVNamespace,
+  shareKey: string,
+  shareData: ShareData
+): Promise<void> {
+  try {
+    const now = Date.now();
+    if (shareData.expiresAt && shareData.expiresAt <= now) return;
+
+    const next: ShareData = {
+      ...shareData,
+      visits: (shareData.visits ?? 0) + 1,
+      lastAccessedAt: now,
+    };
+    const ttl = shareData.expiresAt
+      ? Math.max(60, Math.ceil((shareData.expiresAt - now) / 1000))
+      : undefined;
+
+    await kv.put(shareKey, JSON.stringify(next), {
+      expirationTtl: ttl,
+    });
+  } catch (error) {
+    console.warn("[Share] Failed to record visit:", error);
+  }
+}
+
 // --- Routes ---
 
 // Schema for creating a share link
@@ -219,6 +250,8 @@ app.get("/list", authMiddleware, async (c) => {
             totalSize: data.totalSize,
             createdAt: data.createdAt,
             expiresAt: data.expiresAt,
+            visits: data.visits ?? 0,
+            lastAccessedAt: data.lastAccessedAt,
           });
         } else {
           shares.push({
@@ -229,6 +262,8 @@ app.get("/list", authMiddleware, async (c) => {
             fileSize: data.fileSize,
             createdAt: data.createdAt,
             expiresAt: data.expiresAt,
+            visits: data.visits ?? 0,
+            lastAccessedAt: data.lastAccessedAt,
           });
         }
       }
@@ -272,6 +307,7 @@ app.get("/:token/meta", async (c) => {
 
   // 打包分享
   if (shareData.type === "bundle") {
+    await recordShareVisit(kv, shareKey, shareData);
     return ok(c, {
       type: "bundle",
       files: shareData.files,
@@ -288,6 +324,8 @@ app.get("/:token/meta", async (c) => {
   const fileType = getFileTypeByName(file?.metadata.fileName || "");
 
   if (!file) return fail(c, "File not found", 404);
+
+  await recordShareVisit(kv, shareKey, shareData);
 
   return ok(c, {
     type: "single",

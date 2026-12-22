@@ -122,6 +122,8 @@ function isBlockedIpv6(ip: string): boolean {
   if (/^f[cd][0-9a-f]{0,2}:/.test(h)) return true;
   // link-local fe80::/10
   if (/^fe[89ab][0-9a-f]?:/.test(h)) return true;
+  // site-local fec0::/10（已废弃但仍可能指向内网/实验环境）
+  if (/^fe[c-f][0-9a-f]{0,2}:/.test(h)) return true;
   // 组播 ff00::/8
   if (/^ff[0-9a-f]{0,2}:/.test(h)) return true;
   // NAT64 64:ff9b::/96

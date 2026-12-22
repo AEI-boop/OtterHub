@@ -329,6 +329,7 @@ describe("API Endpoints", function () {
       const targets = [
         "http://[::ffff:127.0.0.1]/",
         "http://[fc00::1]/",
+        "http://[fec0::1]/",
         "http://100.64.0.1/",
         "http://localhost./",
         "http://metadata.google.internal/",
@@ -479,6 +480,70 @@ describe("API Endpoints", function () {
       assert.equal(await rawOk.text(), "f1-password-share-test");
 
       // 6) 清理：撤销分享 + 删除文件
+      await fetch(`${API_URL}/share/revoke/${token}`, {
+        method: "DELETE",
+        headers: { Cookie: authCookie },
+      });
+      await fetch(`${API_URL}/file/${fileKey}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+    });
+
+    it("Share access stats: meta increments visits and list exposes lastAccessedAt", async function () {
+      this.timeout(15000);
+      const form = new NativeFormData();
+      form.append(
+        "file",
+        new Blob(["share-stats-test"], { type: "text/plain" }),
+        "share-stats-test.txt"
+      );
+      form.append("nsfw", "false");
+      form.append("tags", "[]");
+      const upRes = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        body: form,
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+      });
+      assert.equal(upRes.status, 200);
+      const fileKey = (await upRes.json()).data;
+
+      const createRes = await fetch(`${API_URL}/share/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({
+          type: "single",
+          fileKey,
+          expireIn: 3600,
+        }),
+      });
+      assert.equal(createRes.status, 200);
+      const token = (await createRes.json()).data.token;
+
+      const before = Date.now();
+      for (let i = 0; i < 2; i++) {
+        const metaRes = await fetch(`${API_URL}/share/${token}/meta`);
+        assert.equal(metaRes.status, 200);
+      }
+
+      const listRes = await fetch(`${API_URL}/share/list`, {
+        headers: { Cookie: authCookie },
+      });
+      assert.equal(listRes.status, 200);
+      const listBody = await listRes.json();
+      const item = (listBody.data || []).find((s) => s.token === token);
+      assert.ok(item, "share should appear in list");
+      assert.equal(item.visits, 2);
+      assert.ok(
+        typeof item.lastAccessedAt === "number" &&
+          item.lastAccessedAt >= before,
+        `lastAccessedAt should be recorded, got: ${item.lastAccessedAt}`
+      );
+
+      // 清理：撤销分享 + 删除文件
       await fetch(`${API_URL}/share/revoke/${token}`, {
         method: "DELETE",
         headers: { Cookie: authCookie },
