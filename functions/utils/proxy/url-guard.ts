@@ -118,15 +118,21 @@ function isBlockedIpv6(ip: string): boolean {
     return true;
   }
 
-  // ULA fc00::/7
-  if (/^f[cd][0-9a-f]{0,2}:/.test(h)) return true;
-  // link-local fe80::/10
-  if (/^fe[89ab][0-9a-f]?:/.test(h)) return true;
-  // site-local fec0::/10（已废弃但仍可能指向内网/实验环境）
-  if (/^fe[c-f][0-9a-f]{0,2}:/.test(h)) return true;
-  // 组播 ff00::/8
-  if (/^ff[0-9a-f]{0,2}:/.test(h)) return true;
-  // NAT64 64:ff9b::/96
+  // ULA fc00::/7（首段 fc00–fdff）
+  if (/^f[cd][0-9a-f]{2}:/.test(h)) return true;
+  // link-local fe80::/10（首段 fe80–febf）
+  if (/^fe[89ab][0-9a-f]:/.test(h)) return true;
+  // site-local fec0::/10（首段 fec0–feff，已废弃但仍可能指向内网/实验环境）
+  if (/^fe[c-f][0-9a-f]:/.test(h)) return true;
+  // 组播 ff00::/8（首段 ff00–ffff）
+  if (/^ff[0-9a-f]{2}:/.test(h)) return true;
+  // IPv4-compatible / 其余 ::/96 保留地址（:: 与 ::1 已在上面拦截）
+  if (h.startsWith("::")) return true;
+  // 6to4 2002::/16 可内嵌 IPv4
+  if (/^2002:/.test(h)) return true;
+  // Teredo 2001:0::/32 可内嵌 IPv4
+  if (/^2001:0:/.test(h)) return true;
+  // NAT64 64:ff9b::/96 及本地 NAT64 64:ff9b:1::/48
   if (/^64:ff9b:/.test(h)) return true;
   // 文档保留 2001:db8::/32
   if (/^2001:db8:/.test(h)) return true;

@@ -328,8 +328,11 @@ describe("API Endpoints", function () {
       this.timeout(15000);
       const targets = [
         "http://[::ffff:127.0.0.1]/",
+        "http://[::7f00:1]/",
         "http://[fc00::1]/",
         "http://[fec0::1]/",
+        "http://[2002:7f00:1::]/",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
         "http://100.64.0.1/",
         "http://localhost./",
         "http://metadata.google.internal/",
@@ -885,6 +888,17 @@ describe("API Endpoints", function () {
         }),
       });
       assert.equal(badRes.status, 400);
+
+      // workers-ai 模式下若携带非法地址也应拒绝保存
+      const badWorkersRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "workers-ai",
+          apiUrl: "http://127.0.0.1:1234/v1",
+        }),
+      });
+      assert.equal(badWorkersRes.status, 400);
 
       // 测试连接同样拒绝内网地址
       const badTestRes = await fetch(`${API_URL}/settings/ai/test`, {

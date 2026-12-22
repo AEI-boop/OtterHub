@@ -188,15 +188,34 @@ export async function analyzeImageAndEnrich(
     }
 
     const mimeType = file.type || "image/jpeg";
-    const result = useCustomApi
-      ? await analyzeImageWithCustomApi(
+    let result: unknown;
+    if (useCustomApi) {
+      try {
+        result = await analyzeImageWithCustomApi(
           aiConfig,
           buffer,
           mimeType,
           AI_OUTPUT_PROMPT,
           AI_MAX_TOKENS
-        )
-      : await env.AI!.run(AI_MODEL, buildImageAnalysisInputs(buffer, mimeType));
+        );
+      } catch (err) {
+        // 自定义接口失败时，若绑定了 Workers AI 则回退，避免描述直接缺失
+        if (!env.AI) throw err;
+        console.warn(
+          "[AI] Custom API failed, falling back to Workers AI:",
+          err
+        );
+        result = await env.AI.run(
+          AI_MODEL,
+          buildImageAnalysisInputs(buffer, mimeType)
+        );
+      }
+    } else {
+      result = await env.AI!.run(
+        AI_MODEL,
+        buildImageAnalysisInputs(buffer, mimeType)
+      );
+    }
 
     const desc = normalizeDesc(extractImageDesc(result));
     if (!desc) return;

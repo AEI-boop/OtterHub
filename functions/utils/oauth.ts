@@ -32,7 +32,8 @@ export function sanitizeRedirect(raw?: string | null): string {
 }
 
 /**
- * 常数时间字符串比较，避免状态/令牌比对的时序侧信道。
+ * 尽力降低比较路径差异的字符串比较：
+ * 长度不同会提前返回，且 JS/Worker 运行时不保证严格恒时；用于减少而非消除时序侧信道。
  */
 export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;

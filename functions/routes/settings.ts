@@ -107,6 +107,9 @@ settingsRoutes.post("/ai", async (c) => {
     if (apiUrl && apiUrl.length > 500) {
       return fail(c, "API 地址过长", 400);
     }
+    if (apiUrl && !isValidUrl(apiUrl)) {
+      return fail(c, "API 地址不合法或指向内网地址", 400);
+    }
     if (model && model.length > 100) {
       return fail(c, "模型名称过长", 400);
     }
@@ -124,9 +127,6 @@ settingsRoutes.post("/ai", async (c) => {
     if (provider === "openai-compatible") {
       if (!apiUrl) {
         return fail(c, "请填写 API 地址", 400);
-      }
-      if (!isValidUrl(apiUrl)) {
-        return fail(c, "API 地址不合法或指向内网地址", 400);
       }
       if (!model) {
         return fail(c, "请填写模型名称", 400);
@@ -158,16 +158,16 @@ settingsRoutes.post("/ai/test", async (c) => {
         : body?.provider === "workers-ai"
           ? "workers-ai"
           : stored.provider;
+    // 显式传入的空字符串视为“未填写”，不再回退到已保存值
+    const bodyApiUrl =
+      typeof body?.apiUrl === "string" ? body.apiUrl.trim() : undefined;
+    const bodyModel =
+      typeof body?.model === "string" ? body.model.trim() : undefined;
     const config: StoredAiConfig = {
       provider,
       apiUrl:
-        typeof body?.apiUrl === "string" && body.apiUrl.trim()
-          ? body.apiUrl.trim()
-          : stored.apiUrl,
-      model:
-        typeof body?.model === "string" && body.model.trim()
-          ? body.model.trim()
-          : stored.model,
+        bodyApiUrl !== undefined ? bodyApiUrl || undefined : stored.apiUrl,
+      model: bodyModel !== undefined ? bodyModel || undefined : stored.model,
       apiKey:
         typeof body?.apiKey === "string" && body.apiKey.trim()
           ? body.apiKey.trim()
