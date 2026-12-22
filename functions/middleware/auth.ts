@@ -2,6 +2,7 @@ import { createMiddleware } from "hono/factory";
 import { verifyJWT } from "@utils/auth";
 import type { Env } from "../types/hono";
 import { fail } from "@utils/response";
+import { constantTimeEqual } from "@utils/oauth";
 
 // 安全修复（auth bypass）：移除按扩展名放行的正则。
 // 该正则匹配的是完整请求路径，而文件 key 天然以 .png/.jpg 等结尾，
@@ -30,7 +31,7 @@ export const authMiddleware = createMiddleware<{ Bindings: Env }>(
     const authHeader = c.req.header("Authorization");
     if (authHeader && env.API_TOKEN) {
       const token = authHeader.replace(/Bearer\s+/i, "");
-      if (token === env.API_TOKEN) {
+      if (constantTimeEqual(token, env.API_TOKEN)) {
         await next();
         return;
       }

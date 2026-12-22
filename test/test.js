@@ -324,6 +324,34 @@ describe("API Endpoints", function () {
       );
     });
 
+    it("SSRF guard: blocks IPv6-mapped, CGNAT, localhost-dot and single-label hosts", async function () {
+      this.timeout(15000);
+      const targets = [
+        "http://[::ffff:127.0.0.1]/",
+        "http://[fc00::1]/",
+        "http://100.64.0.1/",
+        "http://localhost./",
+        "http://metadata.google.internal/",
+        "http://intranet/",
+      ];
+      for (const target of targets) {
+        const response = await fetch(
+          `${API_URL}/proxy/download?url=${encodeURIComponent(target)}`,
+          { headers: { Cookie: authCookie } }
+        );
+        const body = await response.text();
+        assert.notEqual(
+          response.status,
+          401,
+          `expected auth to pass for ${target}`
+        );
+        assert.ok(
+          body.includes("blocked"),
+          `expected SSRF-guard response for ${target}, got: ${body}`
+        );
+      }
+    });
+
     it("F2: upload with thumb -> thumb2 serves it -> delete cleans up", async function () {
       this.timeout(15000);
       // wrangler dev 无 R2 绑定时 thumb-store 走 KV 路径

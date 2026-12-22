@@ -200,8 +200,14 @@ app.get("/list", authMiddleware, async (c) => {
 
   const shares: ShareListItem[] = [];
   if (list && list.keys) {
-    for (const key of list.keys) {
-      const data = await getKVData<ShareData>(kv, key.name);
+    // 并行读取分享数据，避免分享数量增长后串行 KV 往返造成线性延迟
+    const entries = await Promise.all(
+      list.keys.map(async (key: { name: string }) => ({
+        key,
+        data: await getKVData<ShareData>(kv, key.name),
+      }))
+    );
+    for (const { key, data } of entries) {
       if (data) {
         const token = key.name.replace(shareKeyPrefix, "");
         if (data.type === "bundle") {

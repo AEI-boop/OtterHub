@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/form";
 import { Footer } from "@/components/footer";
 import { APP_NAME, APP_TAGLINE } from "@/lib/ui-text";
+import { sanitizeRedirectPath } from "@/lib/utils/common";
 
 type LoginFormValues = {
   password: string;
@@ -66,14 +67,17 @@ function LoginContent() {
   // 获取重定向 URL，默认跳转到首页
   const getRedirectUrl = () => {
     const redirect = searchParams.get("redirect");
-    // 安全检查：确保重定向 URL 是站内地址
-    if (
-      redirect &&
-      (redirect.startsWith("/") || redirect.startsWith(window.location.origin))
-    ) {
-      return redirect;
+    if (!redirect) return "/";
+    try {
+      // 兼容旧链接里的同源绝对地址，统一收敛为站内路径
+      const parsed = new URL(redirect, window.location.origin);
+      if (parsed.origin !== window.location.origin) return "/";
+      return sanitizeRedirectPath(
+        parsed.pathname + parsed.search + parsed.hash
+      );
+    } catch {
+      return "/";
     }
-    return "/";
   };
 
   const form = useForm<LoginFormValues>({

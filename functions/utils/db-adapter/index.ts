@@ -61,16 +61,27 @@ export enum DBAdapterType {
 
 // 存储适配器工厂类
 export class DBAdapterFactory {
-  private static adapterInstances: Map<string, DBAdapter> = new Map();
+  // 以 env 对象为键缓存实例：同一 isolate 内复用，绑定变化时自动重建，
+  // 避免旧 env（例如轮换后的密钥/存储绑定）被静态缓存长期持有。
+  private static adapterInstances = new WeakMap<
+    object,
+    Map<string, DBAdapter>
+  >();
 
   static getAdapter(env: any, adapterType?: string): DBAdapter {
     const type =
       adapterType || (isDev(env) ? DBAdapterType.R2 : DBAdapterType.TG);
 
+    let instances = this.adapterInstances.get(env);
+    if (!instances) {
+      instances = new Map<string, DBAdapter>();
+      this.adapterInstances.set(env, instances);
+    }
+
     // 检查缓存中是否已有实例
-    if (this.adapterInstances.has(type)) {
+    if (instances.has(type)) {
       // console.log(`DBAdapter hit: ${type}`);
-      return this.adapterInstances.get(type)!;
+      return instances.get(type)!;
     }
 
     // 创建新实例
@@ -85,7 +96,7 @@ export class DBAdapterFactory {
       default:
         throw new Error(`Unsupported storage adapter type: ${type}`);
     }
-    this.adapterInstances.set(type, adapter);
+    instances.set(type, adapter);
 
     return adapter;
   }

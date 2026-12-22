@@ -20,7 +20,6 @@ import {
 } from "@/lib/utils";
 import { processImageForUpload } from "@/lib/utils/image-reencode";
 import { useFileDataStore } from "@/stores/file";
-import { nsfwDetector } from "@/lib/nsfw-detector";
 import { toast } from "sonner";
 import {
   FileItem,
@@ -115,9 +114,12 @@ export function FileUploadZone() {
             { stripExif, generateThumb }
           );
 
-          const isUnsafe = nsfwDetection
-            ? await nsfwDetector.isUnsafeImg(processedFile)
-            : false;
+          let isUnsafe = false;
+          if (nsfwDetection) {
+            // 按需加载 nsfwjs + tfjs，避免未开启检测时首屏加载数 MB 的模型运行时
+            const { nsfwDetector } = await import("@/lib/nsfw-detector");
+            isUnsafe = await nsfwDetector.isUnsafeImg(processedFile);
+          }
           const key = await uploadFileWithProgress(
             processedFile,
             { nsfw: isUnsafe, tags: defaultUploadTags },

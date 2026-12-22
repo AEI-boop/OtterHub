@@ -2,6 +2,7 @@ import { FileMetadata, FileTag } from "@shared/types";
 import { verifyJWT } from "@utils/auth";
 import { DBAdapterFactory } from "@utils/db-adapter";
 import { failResponse } from "@utils/response";
+import { constantTimeEqual } from "@utils/oauth";
 import type { Env } from "../../types/hono";
 
 type FileAccessResult = {
@@ -29,7 +30,7 @@ export async function isRequestAuthorized(
   const authHeader = request.headers.get("Authorization");
   if (authHeader && env.API_TOKEN) {
     const apiToken = authHeader.replace(/Bearer\s+/i, "");
-    if (apiToken === env.API_TOKEN) {
+    if (constantTimeEqual(apiToken, env.API_TOKEN)) {
       return true;
     }
   }

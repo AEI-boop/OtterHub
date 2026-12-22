@@ -47,7 +47,7 @@ authRoutes.post(
     const { password } = c.req.valid("json");
     const env = c.env;
 
-    if (!password || password !== env.PASSWORD) {
+    if (!env.PASSWORD || !constantTimeEqual(password, env.PASSWORD)) {
       return fail(c, "Unauthorized", 401);
     }
 
