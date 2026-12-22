@@ -1,0 +1,145 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const esbuild = require("esbuild");
+
+// Exercise real Hono routes and provider-selection code; only the paid network
+// boundary is replaced. Nothing is sent to a live provider by these tests.
+function loadRoute() {
+  const code = esbuild.buildSync({
+    entryPoints: [path.join(__dirname, "../functions/routes/file/analyze.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node20",
+    tsconfig: path.join(__dirname, "../functions/tsconfig.json"),
+    write: false,
+    logLevel: "silent",
+  }).outputFiles[0].text;
+  const mod = { exports: {} };
+  new Function("module", "exports", "require", code)(mod, mod.exports, require);
+  return mod.exports.analyzeRoutes;
+}
+
+const route = loadRoute();
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+const custom = {
+  provider: "openai-compatible",
+  apiUrl: "https://vision.example.com/v1",
+  model: "vision-test",
+  apiKey: "test-key-only",
+};
+
+function request(headers = { Authorization: "Bearer test-token" }) {
+  const form = new FormData();
+  form.append("image", new Blob([png], { type: "image/png" }), "image.png");
+  return new Request("http://localhost/img:test.jpg/analyze", {
+    method: "POST",
+    headers,
+    body: form,
+  });
+}
+
+function env(config, ai) {
+  return {
+    API_TOKEN: "test-token",
+    oh_file_url: { get: async () => JSON.stringify(config) },
+    ...(ai ? { AI: ai } : {}),
+  };
+}
+
+describe("Manual image analysis provider routing", function () {
+  let originalFetch;
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("uses saved custom vision API without requiring a Workers AI binding", async function () {
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body) });
+      return Response.json({
+        choices: [{ message: { content: "red square, geometric" } }],
+      });
+    };
+    const response = await route.fetch(request(), env(custom));
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.data.desc, "red square, geometric");
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0].url,
+      "https://vision.example.com/v1/chat/completions"
+    );
+    assert.equal(calls[0].body.model, "vision-test");
+    assert.ok(
+      calls[0].body.messages[0].content[1].image_url.url.startsWith(
+        "data:image/png;base64,"
+      )
+    );
+  });
+
+  it("does not silently switch to Workers AI when the selected custom API fails", async function () {
+    let workersCalls = 0;
+    globalThis.fetch = async () =>
+      Response.json(
+        { error: { message: "upstream unavailable" } },
+        { status: 503 }
+      );
+    const response = await route.fetch(
+      request(),
+      env(custom, {
+        run: async () => {
+          workersCalls++;
+          return { answer: "wrong provider" };
+        },
+      })
+    );
+    const body = await response.json();
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.equal(workersCalls, 0);
+    assert.ok(!JSON.stringify(body).includes("test-key-only"));
+  });
+
+  it("reports provider truncation instead of the unhelpful generic empty-result error", async function () {
+    const response = await route.fetch(
+      request(),
+      env(
+        { provider: "workers-ai" },
+        {
+          run: async () => ({
+            finish_reason: "length",
+            answer: "",
+            metrics: { output_tokens: 64 },
+          }),
+        }
+      )
+    );
+    const body = await response.json();
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.match(body.message, /截断|token/i);
+  });
+
+  it("generates a nonempty description from the selected Workers AI binding", async function () {
+    const response = await route.fetch(
+      request(),
+      env(
+        { provider: "workers-ai" },
+        {
+          run: async () => ({
+            finish_reason: "stop",
+            answer: "red square, geometric",
+          }),
+        }
+      )
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.data.desc, "red square, geometric");
+  });
+});

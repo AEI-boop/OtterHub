@@ -40,7 +40,7 @@ const AI_INPUT_MAX_BYTES = 2 * 1024 * 1024; // 仅用于内存文件的兜底限
 
 // @cf/llava-hf/llava-1.5-7b-hf 已于 2026-11-20 退役，按 Cloudflare 官方公告迁至 Moondream 3.1
 export const AI_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
-export const AI_MAX_TOKENS = 64;
+export const AI_MAX_TOKENS = 512;
 
 export const AI_OUTPUT_PROMPT =
   "Return precise, comma-separated image tags. " +
@@ -80,14 +80,18 @@ export function extractImageDesc(result: unknown): string {
   if (typeof result === "string") return result;
   if (result && typeof result === "object" && !Array.isArray(result)) {
     const record = result as Record<string, unknown>;
-    const text =
-      record.answer ??
-      record.caption ??
-      record.response ??
-      record.description ??
-      record.text ??
-      record.result;
-    if (typeof text === "string") return text;
+    for (const field of [
+      "answer",
+      "caption",
+      "response",
+      "description",
+      "text",
+    ]) {
+      const text = record[field];
+      if (typeof text === "string" && text.trim()) return text;
+    }
+    if (record.result && record.result !== result)
+      return extractImageDesc(record.result);
   }
   return "";
 }
@@ -102,6 +106,47 @@ export function normalizeDesc(desc: string): string {
 
   // 使用 Set 去重，再重新拼接并限制总长度
   return Array.from(new Set(parsedTags)).join(", ").slice(0, MAX_DESC_LENGTH);
+}
+
+/** Shared provider selection for manual and upload-time image analysis. */
+export async function generateImageDescription(
+  env: AIEnv,
+  kv: { get(key: string): Promise<unknown> },
+  buffer: ArrayBuffer,
+  mimeType = "image/jpeg"
+): Promise<string> {
+  const config = await getStoredAiConfig(kv);
+  let result: unknown;
+  if (config.provider === "openai-compatible") {
+    // Do not silently send a private image to another provider on failure.
+    result = await analyzeImageWithCustomApi(
+      config,
+      buffer,
+      mimeType,
+      AI_OUTPUT_PROMPT,
+      AI_MAX_TOKENS
+    );
+  } else {
+    if (!env.AI) throw new Error("当前部署未绑定 Workers AI，请先配置 AI 接口");
+    result = await env.AI.run(
+      AI_MODEL,
+      buildImageAnalysisInputs(buffer, mimeType)
+    );
+  }
+  const desc = normalizeDesc(extractImageDesc(result));
+  if (!desc) {
+    const reason =
+      result && typeof result === "object"
+        ? (result as Record<string, unknown>).finish_reason
+        : undefined;
+    if (reason === "length" || reason === "max_tokens") {
+      throw new Error(
+        "AI 输出被 token 上限截断，未生成描述；请重试或更换视觉模型"
+      );
+    }
+    throw new Error("AI 接口未返回有效描述，请确认所选模型支持图片输入");
+  }
+  return desc;
 }
 
 /**
@@ -171,14 +216,6 @@ export async function analyzeImageAndEnrich(
   source: AIImageSource = {}
 ): Promise<void> {
   try {
-    const aiConfig = await getStoredAiConfig(kv);
-    const useCustomApi =
-      aiConfig.provider === "openai-compatible" &&
-      Boolean(aiConfig.apiUrl && aiConfig.model);
-
-    // 自定义接口可用时优先使用；否则需要 Workers AI 绑定
-    if (!useCustomApi && !env.AI) return;
-
     const buffer = await resolveAnalysisBuffer(env, file, source);
     if (!buffer) {
       console.warn(
@@ -187,38 +224,12 @@ export async function analyzeImageAndEnrich(
       return;
     }
 
-    const mimeType = file.type || "image/jpeg";
-    let result: unknown;
-    if (useCustomApi) {
-      try {
-        result = await analyzeImageWithCustomApi(
-          aiConfig,
-          buffer,
-          mimeType,
-          AI_OUTPUT_PROMPT,
-          AI_MAX_TOKENS
-        );
-      } catch (err) {
-        // 自定义接口失败时，若绑定了 Workers AI 则回退，避免描述直接缺失
-        if (!env.AI) throw err;
-        console.warn(
-          "[AI] Custom API failed, falling back to Workers AI:",
-          err
-        );
-        result = await env.AI.run(
-          AI_MODEL,
-          buildImageAnalysisInputs(buffer, mimeType)
-        );
-      }
-    } else {
-      result = await env.AI!.run(
-        AI_MODEL,
-        buildImageAnalysisInputs(buffer, mimeType)
-      );
-    }
-
-    const desc = normalizeDesc(extractImageDesc(result));
-    if (!desc) return;
+    const desc = await generateImageDescription(
+      env,
+      kv,
+      buffer,
+      file.type || "image/jpeg"
+    );
 
     const latest = await kv.getWithMetadata<FileMetadata>(key);
     if (!latest?.metadata) {

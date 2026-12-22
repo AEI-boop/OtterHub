@@ -132,7 +132,7 @@ export async function analyzeImageWithCustomApi(
       max_tokens: maxTokens,
       stream: false,
     },
-    45000
+    90000
   );
 
   return extractChatCompletionText(data);

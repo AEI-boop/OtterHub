@@ -4,10 +4,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { fail, ok } from "@utils/response";
 import {
   isSupportedImage,
-  AI_MODEL,
-  buildImageAnalysisInputs,
-  extractImageDesc,
-  normalizeDesc,
+  generateImageDescription,
 } from "@utils/ai/image-analysis";
 import type { Env } from "../../types/hono";
 
@@ -23,10 +20,6 @@ analyzeRoutes.post("/:key/analyze", authMiddleware, async (c) => {
     return fail(c, "Not a supported image file", 400);
   }
 
-  if (!c.env.AI) {
-    return fail(c, "AI service not available", 503);
-  }
-
   try {
     // 从 FormData 读取前端上传的压缩图片
     const formData = await c.req.formData();
@@ -34,22 +27,25 @@ analyzeRoutes.post("/:key/analyze", authMiddleware, async (c) => {
     if (!(imageBlob instanceof Blob)) {
       return fail(c, "Missing image in request body", 400);
     }
+    if (!imageBlob.size || imageBlob.size > 2 * 1024 * 1024) {
+      return fail(c, "用于分析的图片必须大于 0 且不超过 2 MiB", 400);
+    }
 
     const buffer = await imageBlob.arrayBuffer();
 
-    const result = await c.env.AI.run(
-      AI_MODEL,
-      buildImageAnalysisInputs(buffer, imageBlob.type || "image/jpeg")
+    const desc = await generateImageDescription(
+      c.env,
+      c.env.oh_file_url,
+      buffer,
+      imageBlob.type || "image/jpeg"
     );
-
-    const desc = normalizeDesc(extractImageDesc(result));
-    if (!desc) {
-      return fail(c, "AI analysis returned empty result", 500);
-    }
 
     return ok(c, { desc });
   } catch (e: any) {
-    console.error("AI analysis error:", e);
-    return fail(c, `AI analysis failed: ${e.message}`, 500);
+    return fail(
+      c,
+      e instanceof Error ? e.message : "AI 图片分析失败，请重试",
+      502
+    );
   }
 });
