@@ -762,9 +762,8 @@ export function GeneralTab({
             </div>
 
             <HintBox icon={Info} variant="info">
-              密钥只保存在服务端
-              KV，接口不会回显明文；留空保存会保留已存密钥。API 地址仅允许公网
-              http(s) 地址，兼容 OpenAI chat/completions 格式。
+              密钥只保存在服务端 KV，接口不会回显明文；留空保存会保留已存密钥。
+              API 地址仅允许公网 HTTPS 地址，兼容 OpenAI chat/completions 格式。
             </HintBox>
           </div>
         </SettingCard>

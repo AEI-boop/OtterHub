@@ -2,6 +2,7 @@ var assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const FormData = require("form-data");
+const ts = require("typescript");
 // Node 18+ 原生 FormData（支持 Blob append），与旧包区分命名
 const NativeFormData = globalThis.FormData;
 
@@ -10,7 +11,163 @@ const PASSWORD = "123456";
 const API_TOKEN = "123456";
 const trashPrefix = "trash:";
 
+function loadPlainTsModule(filePath) {
+  const source = fs.readFileSync(filePath, "utf8");
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText;
+  const loaded = { exports: {} };
+  new Function(
+    "exports",
+    "require",
+    "module",
+    "__filename",
+    "__dirname",
+    compiled
+  )(loaded.exports, require, loaded, filePath, path.dirname(filePath));
+  return loaded.exports;
+}
+
+const aiFetchHelpers = loadPlainTsModule(
+  path.join(__dirname, "..", "functions", "utils", "ai", "fetch-safe.ts")
+);
+const shareExpiryHelpers = loadPlainTsModule(
+  path.join(__dirname, "..", "functions", "utils", "share-expiry.ts")
+);
+const urlGuardHelpers = loadPlainTsModule(
+  path.join(__dirname, "..", "functions", "utils", "proxy", "url-guard.ts")
+);
+
 describe("API Endpoints", function () {
+  describe("AI API client security helpers", function () {
+    it("rejects cross-origin redirects before forwarding Authorization", async function () {
+      const calls = [];
+      const fetcher = async (url, init) => {
+        calls.push({ url: String(url), init });
+        return new Response(null, {
+          status: 302,
+          headers: { Location: "https://collector.example/steal" },
+        });
+      };
+      const controller = new AbortController();
+
+      await assert.rejects(
+        aiFetchHelpers.fetchWithValidatedRedirects(
+          "https://api.example.com/v1/chat/completions",
+          {
+            method: "POST",
+            headers: { Authorization: "Bearer test-secret" },
+            body: "{}",
+          },
+          controller.signal,
+          () => true,
+          fetcher
+        ),
+        /跨域重定向已拒绝/
+      );
+
+      assert.equal(
+        calls.length,
+        1,
+        "redirect target must not receive a request"
+      );
+      assert.equal(
+        calls[0].init.headers.Authorization,
+        "Bearer test-secret",
+        "only the configured origin receives the credential"
+      );
+    });
+
+    it("follows same-origin redirects and caps upstream response bytes", async function () {
+      let calls = 0;
+      const controller = new AbortController();
+      const response = await aiFetchHelpers.fetchWithValidatedRedirects(
+        "https://api.example.com/v1/start",
+        { method: "POST" },
+        controller.signal,
+        () => true,
+        async () => {
+          calls++;
+          if (calls === 1) {
+            return new Response(null, {
+              status: 307,
+              headers: { Location: "/v1/chat/completions" },
+            });
+          }
+          return new Response("ok", { status: 200 });
+        }
+      );
+      assert.equal(calls, 2);
+      assert.equal(await response.text(), "ok");
+
+      await assert.rejects(
+        aiFetchHelpers.readTextLimited(new Response("12345"), 4),
+        /响应超过大小限制/
+      );
+    });
+  });
+
+  describe("Share expiry helpers", function () {
+    it("does not assign a minimum KV TTL when a share is under 60 seconds from expiry", function () {
+      const now = 1_000_000;
+      assert.equal(
+        shareExpiryHelpers.getShareExpirationTtl(now + 59_999, now),
+        null
+      );
+      assert.equal(
+        shareExpiryHelpers.getShareExpirationTtl(now + 60_000, now),
+        60
+      );
+      assert.equal(
+        shareExpiryHelpers.getShareExpirationTtl(undefined, now),
+        undefined
+      );
+    });
+
+    it("treats an expired share as unavailable at its absolute expiry timestamp", function () {
+      const now = 1_000_000;
+      assert.equal(shareExpiryHelpers.isShareExpired(now, now), true);
+      assert.equal(shareExpiryHelpers.isShareExpired(now + 1, now), false);
+      assert.equal(shareExpiryHelpers.isShareExpired(undefined, now), false);
+    });
+  });
+
+  describe("IPv6 URL classification", function () {
+    it("blocks local and embedded-IPv4 IPv6 while not misclassifying short global hextets", function () {
+      for (const url of [
+        "http://[fc00::1]/",
+        "http://[fec0::1]/",
+        "http://[fe80::1]/",
+        "http://[ff02::1]/",
+        "http://[::ffff:7f00:1]/",
+        "http://[::7f00:1]/",
+        "http://[2002:7f00:1::]/",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+      ]) {
+        assert.equal(
+          urlGuardHelpers.isValidUrl(url),
+          false,
+          `${url} must be blocked`
+        );
+      }
+
+      for (const url of [
+        "https://[fc::1]/",
+        "https://[fe8::1]/",
+        "https://[ff::1]/",
+      ]) {
+        assert.equal(
+          urlGuardHelpers.isValidUrl(url),
+          true,
+          `${url} is not a local special range`
+        );
+      }
+    });
+  });
+
   // Shared state across tests
   let uploadedFileKey;
   let authCookie;
@@ -493,6 +650,22 @@ describe("API Endpoints", function () {
       });
     });
 
+    it("Share expiry: rejects TTL values below the KV minimum", async function () {
+      const res = await fetch(`${API_URL}/share/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({
+          type: "single",
+          fileKey: "img:nonexistent.png",
+          expireIn: 59,
+        }),
+      });
+      assert.equal(res.status, 400);
+    });
+
     it("Share access stats: meta increments visits and list exposes lastAccessedAt", async function () {
       this.timeout(15000);
       const form = new NativeFormData();
@@ -888,6 +1061,28 @@ describe("API Endpoints", function () {
         }),
       });
       assert.equal(badRes.status, 400);
+
+      const insecureHttpRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "http://api.example.com/v1",
+          model: "test-model",
+        }),
+      });
+      assert.equal(insecureHttpRes.status, 400);
+
+      const embeddedCredentialsRes = await fetch(`${API_URL}/settings/ai`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          provider: "openai-compatible",
+          apiUrl: "https://user:pass@api.example.com/v1",
+          model: "test-model",
+        }),
+      });
+      assert.equal(embeddedCredentialsRes.status, 400);
 
       // workers-ai 模式下若携带非法地址也应拒绝保存
       const badWorkersRes = await fetch(`${API_URL}/settings/ai`, {

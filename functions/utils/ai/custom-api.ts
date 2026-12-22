@@ -1,10 +1,7 @@
-import { isValidUrl } from "@utils/proxy/url-guard";
 import type { StoredAiConfig } from "./config";
-import { normalizeChatCompletionsUrl } from "./config";
+import { isValidAiApiUrl, normalizeChatCompletionsUrl } from "./config";
 import { toImageDataUri } from "./image-data";
-
-const MAX_AI_REDIRECTS = 3;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+import { fetchWithValidatedRedirects, readTextLimited } from "./fetch-safe";
 
 /**
  * 从 OpenAI 兼容 chat/completions 响应中提取文本。
@@ -36,54 +33,6 @@ function redactSecret(text: string, secret?: string): string {
   return text.split(secret).join("***");
 }
 
-/**
- * 发送请求并手动处理重定向：每一跳都重新做 URL 校验，防止公网地址 302 到内网。
- */
-async function fetchWithValidatedRedirects(
-  endpoint: string,
-  init: RequestInit,
-  timeoutMs: number
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    let currentUrl = endpoint;
-    for (let hop = 0; hop <= MAX_AI_REDIRECTS; hop++) {
-      const res = await fetch(currentUrl, {
-        ...init,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-
-      if (!REDIRECT_STATUSES.has(res.status)) {
-        return res;
-      }
-
-      const location = res.headers.get("Location");
-      if (!location) {
-        return res;
-      }
-
-      const nextUrl = new URL(location, currentUrl).toString();
-      void res.body?.cancel().catch(() => undefined);
-      if (!isValidUrl(nextUrl)) {
-        throw new Error("AI API 重定向到不合法或内网地址");
-      }
-      currentUrl = nextUrl;
-    }
-
-    throw new Error("AI API 重定向次数过多");
-  } catch (err: any) {
-    if (err?.name === "AbortError") {
-      throw new Error("AI API 请求超时");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function postChatCompletions(
   config: StoredAiConfig,
   body: Record<string, unknown>,
@@ -104,6 +53,8 @@ async function postChatCompletions(
     headers.Authorization = `Bearer ${config.apiKey}`;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const send = (payload: Record<string, unknown>) =>
     fetchWithValidatedRedirects(
       endpoint,
@@ -112,34 +63,44 @@ async function postChatCompletions(
         headers,
         body: JSON.stringify({ model: config.model, ...payload }),
       },
-      timeoutMs
+      controller.signal,
+      isValidAiApiUrl
     );
 
-  let res = await send(body);
-  let text = await res.text();
-
-  // 新版 OpenAI 模型不接受 max_tokens，改为 max_completion_tokens 重试一次
-  if (
-    !res.ok &&
-    res.status >= 400 &&
-    res.status < 500 &&
-    /max_tokens/i.test(text) &&
-    "max_tokens" in body
-  ) {
-    const { max_tokens, ...rest } = body;
-    res = await send({ ...rest, max_completion_tokens: max_tokens });
-    text = await res.text();
-  }
-
-  if (!res.ok) {
-    const safeText = redactSecret(text, config.apiKey).slice(0, 200);
-    throw new Error(`AI API 返回 ${res.status}: ${safeText}`);
-  }
-
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error("AI API 返回了非 JSON 响应");
+    let res = await send(body);
+    let text = await readTextLimited(res);
+
+    // 只在标准“参数不支持”400 错误时换字段重试，避免任意 4xx 造成重复付费调用。
+    const maxTokenParamUnsupported =
+      res.status === 400 &&
+      /max_tokens/i.test(text) &&
+      /(not supported|unsupported|unknown|unrecognized|use .*max_completion_tokens)/i.test(
+        text
+      );
+    if (maxTokenParamUnsupported && "max_tokens" in body) {
+      const { max_tokens, ...rest } = body;
+      res = await send({ ...rest, max_completion_tokens: max_tokens });
+      text = await readTextLimited(res);
+    }
+
+    if (!res.ok) {
+      const safeText = redactSecret(text, config.apiKey).slice(0, 200);
+      throw new Error(`AI API 返回 ${res.status}: ${safeText}`);
+    }
+
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error("AI API 返回了非 JSON 响应");
+    }
+  } catch (err: any) {
+    if (err?.name === "AbortError") {
+      throw new Error("AI API 请求超时");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

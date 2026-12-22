@@ -1,5 +1,6 @@
 import type { AiProvider, AiSettingsView } from "@shared/types";
 import { CF } from "types";
+import { isValidUrl } from "@utils/proxy/url-guard";
 
 export interface StoredAiConfig {
   provider: AiProvider;
@@ -55,6 +56,21 @@ export function toAiSettingsView(config: StoredAiConfig): AiSettingsView {
     model: config.model,
     hasApiKey: Boolean(config.apiKey),
   };
+}
+
+/** AI requests may carry API keys and private images; require public HTTPS URLs. */
+export function isValidAiApiUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return (
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      isValidUrl(rawUrl)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

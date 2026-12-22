@@ -5,10 +5,10 @@ import { GeneralSettings, AiProvider } from "@shared/types";
 
 import { ok, fail } from "@utils/response";
 import { kvGetJSON } from "@utils/kv";
-import { isValidUrl } from "@utils/proxy";
 import {
   getStoredAiConfig,
   toAiSettingsView,
+  isValidAiApiUrl,
   type StoredAiConfig,
 } from "@utils/ai/config";
 import { testCustomAiConnection } from "@utils/ai/custom-api";
@@ -107,8 +107,8 @@ settingsRoutes.post("/ai", async (c) => {
     if (apiUrl && apiUrl.length > 500) {
       return fail(c, "API 地址过长", 400);
     }
-    if (apiUrl && !isValidUrl(apiUrl)) {
-      return fail(c, "API 地址不合法或指向内网地址", 400);
+    if (apiUrl && !isValidAiApiUrl(apiUrl)) {
+      return fail(c, "API 地址必须是公网 HTTPS 地址", 400);
     }
     if (model && model.length > 100) {
       return fail(c, "模型名称过长", 400);
@@ -183,8 +183,8 @@ settingsRoutes.post("/ai/test", async (c) => {
     if (!config.apiUrl || !config.model) {
       return fail(c, "请先填写 API 地址和模型名称", 400);
     }
-    if (!isValidUrl(config.apiUrl)) {
-      return fail(c, "API 地址不合法或指向内网地址", 400);
+    if (!isValidAiApiUrl(config.apiUrl)) {
+      return fail(c, "API 地址必须是公网 HTTPS 地址", 400);
     }
     await testCustomAiConnection(config);
     return ok(c, { ok: true, message: "连接成功" });

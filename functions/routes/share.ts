@@ -18,6 +18,7 @@ import {
   createZipDownloadResponse,
   sanitizeArchiveName,
 } from "@utils/zip-download";
+import { getShareExpirationTtl, isShareExpired } from "@utils/share-expiry";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -101,17 +102,17 @@ async function recordShareVisit(
 ): Promise<void> {
   try {
     const now = Date.now();
-    if (shareData.expiresAt && shareData.expiresAt <= now) return;
+    if (isShareExpired(shareData.expiresAt, now)) return;
+    // Workers KV requires expirationTtl >= 60s. Skip statistics close to expiry
+    // instead of resetting the link to a later minimum TTL.
+    const ttl = getShareExpirationTtl(shareData.expiresAt, now);
+    if (ttl === null) return;
 
     const next: ShareData = {
       ...shareData,
       visits: (shareData.visits ?? 0) + 1,
       lastAccessedAt: now,
     };
-    const ttl = shareData.expiresAt
-      ? Math.max(60, Math.ceil((shareData.expiresAt - now) / 1000))
-      : undefined;
-
     await kv.put(shareKey, JSON.stringify(next), {
       expirationTtl: ttl,
     });
@@ -128,7 +129,7 @@ const createShareSchema = z.object({
   fileKey: z.string().optional(), // single 模式
   fileKeys: z.array(z.string()).optional(), // bundle 模式
   bundleName: z.string().optional(), // bundle 模式下用户自定义名称
-  expireIn: z.number().optional(), // Seconds from now, undefined means forever (or max KV limit)
+  expireIn: z.number().int().min(60).optional(), // KV expirationTtl 最小 60 秒；undefined 表示永久
   password: z.string().min(1).max(64).optional(), // F1：访问密码（可选）
 });
 
@@ -240,6 +241,7 @@ app.get("/list", authMiddleware, async (c) => {
     );
     for (const { key, data } of entries) {
       if (data) {
+        if (isShareExpired(data.expiresAt, Date.now())) continue;
         const token = key.name.replace(shareKeyPrefix, "");
         if (data.type === "bundle") {
           shares.push({
@@ -292,7 +294,9 @@ app.get("/:token/meta", async (c) => {
   const shareKey = `${shareKeyPrefix}${token}`;
 
   const shareData = await getKVData<ShareData>(kv, shareKey);
-  if (!shareData) return fail(c, "Link expired or invalid", 404);
+  if (!shareData || isShareExpired(shareData.expiresAt, Date.now())) {
+    return fail(c, "Link expired or invalid", 404);
+  }
 
   // F1：密码验证。未带密码时仅返回 hasPassword 标记（前端据此渲染密码输入框）
   if (!(await verifySharePassword(shareData, c))) {
@@ -346,7 +350,9 @@ app.get("/:token/raw", async (c) => {
   const shareKey = `${shareKeyPrefix}${token}`;
 
   const shareData = await getKVData<ShareData>(kv, shareKey);
-  if (!shareData) return fail(c, "Link expired or invalid", 404);
+  if (!shareData || isShareExpired(shareData.expiresAt, Date.now())) {
+    return fail(c, "Link expired or invalid", 404);
+  }
 
   // F1：密码门
   if (!(await verifySharePassword(shareData, c))) {
@@ -385,7 +391,9 @@ app.get("/:token/download-all", async (c) => {
   const shareKey = `${shareKeyPrefix}${token}`;
 
   const shareData = await getKVData<ShareData>(kv, shareKey);
-  if (!shareData) return fail(c, "Link expired or invalid", 404);
+  if (!shareData || isShareExpired(shareData.expiresAt, Date.now())) {
+    return fail(c, "Link expired or invalid", 404);
+  }
 
   // F1：密码门
   if (!(await verifySharePassword(shareData, c))) {
