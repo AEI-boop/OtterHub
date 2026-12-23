@@ -25,6 +25,14 @@ export function extractChatCompletionText(data: unknown): string {
   return "";
 }
 
+/** finish_reason for both OpenAI chat/completions and Workers AI chat shapes. */
+export function getFinishReason(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const record = data as Record<string, any>;
+  const choice = Array.isArray(record.choices) ? record.choices[0] : undefined;
+  return choice?.finish_reason ?? record.finish_reason;
+}
+
 /**
  * 在错误文本中抹掉 API Key，避免上游异常回显导致密钥泄露到前端或日志。
  */
@@ -86,7 +94,10 @@ async function postChatCompletions(
 
     if (!res.ok) {
       const safeText = redactSecret(text, config.apiKey).slice(0, 200);
-      throw new Error(`AI API 返回 ${res.status}: ${safeText}`);
+      const summary = /<!doctype\s+html|<html[\s>]/i.test(safeText)
+        ? `AI 服务返回 ${res.status}（网关错误页）`
+        : `AI API 返回 ${res.status}: ${safeText}`;
+      throw new Error(summary);
     }
 
     try {
@@ -132,10 +143,19 @@ export async function analyzeImageWithCustomApi(
       max_tokens: maxTokens,
       stream: false,
     },
-    90000
+    60000
   );
 
-  return extractChatCompletionText(data);
+  const text = extractChatCompletionText(data);
+  if (!text.trim()) {
+    const reason = getFinishReason(data);
+    if (reason === "length" || reason === "max_tokens") {
+      throw new Error(
+        "AI 模型的 token 额度在输出描述前用完了（推理模型会先消耗思考 token）；请增大 max_tokens、降低推理强度，或更换视觉模型"
+      );
+    }
+  }
+  return text;
 }
 
 /**

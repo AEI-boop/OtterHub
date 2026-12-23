@@ -176,4 +176,63 @@ describe("Manual image analysis provider routing", function () {
       "Workers AI request must use chat messages with an image data URI"
     );
   });
+
+  it("asks custom reasoning models for enough output tokens and a short tag prompt", async function () {
+    let captured;
+    globalThis.fetch = async (url, init) => {
+      captured = JSON.parse(init.body);
+      return Response.json({
+        choices: [
+          {
+            message: { content: "otter, icon, teal" },
+            finish_reason: "stop",
+          },
+        ],
+      });
+    };
+    const response = await route.fetch(request(), env(custom));
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.ok(
+      captured.max_tokens >= 1024,
+      `custom reasoning model needs a larger budget, got ${captured.max_tokens}`
+    );
+    assert.match(captured.messages[0].content[0].text, /comma-separated/i);
+    assert.ok(
+      captured.messages[0].content[0].text.length < 120,
+      "short prompt reduces wasted tokens"
+    );
+  });
+
+  it("explains when a reasoning model exhausts its token budget before producing content", async function () {
+    globalThis.fetch = async () =>
+      Response.json({
+        choices: [
+          {
+            message: {
+              content: "",
+              reasoning_content: "thinking for a very long time...",
+            },
+            finish_reason: "length",
+          },
+        ],
+      });
+    const response = await route.fetch(request(), env(custom));
+    const body = await response.json();
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.match(body.message, /推理|token|截断|额度/i);
+  });
+
+  it("does not expose an upstream HTML 502 error page to the client", async function () {
+    globalThis.fetch = async () =>
+      new Response(
+        "<!DOCTYPE html><html><head><title>bad gateway</title></head><body>502</body></html>",
+        { status: 502, headers: { "Content-Type": "text/html" } }
+      );
+    const response = await route.fetch(request(), env(custom));
+    const body = await response.json();
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.match(body.message, /502/);
+    assert.ok(!body.message.includes("<!DOCTYPE"));
+  });
 });

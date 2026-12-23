@@ -2,7 +2,7 @@ import { FileMetadata, MAX_DESC_LENGTH } from "@shared/types";
 import { buildTgFileUrl, getTgFilePath } from "@utils/db-adapter/tg-tools";
 import { fitMetadataToKvLimit } from "@utils/metadata-guard";
 import { getStoredAiConfig } from "./config";
-import { analyzeImageWithCustomApi } from "./custom-api";
+import { analyzeImageWithCustomApi, getFinishReason } from "./custom-api";
 import { toImageDataUri } from "./image-data";
 
 export { toImageDataUri } from "./image-data";
@@ -41,12 +41,10 @@ const AI_INPUT_MAX_BYTES = 2 * 1024 * 1024; // 仅用于内存文件的兜底限
 // Mistral Small 3.1 vision 在当前 Workers AI 绑定下约 1-2 秒返回描述；
 // 之前的 Moondream 3.1 在此部署返回空对象，导致 502 空结果。
 export const AI_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
-export const AI_MAX_TOKENS = 256;
-
+export const AI_MAX_TOKENS = 1024;
+// 短提示词降低推理模型先消耗大量思考 token 的概率，也缩短响应时间。
 export const AI_OUTPUT_PROMPT =
-  "Return precise, comma-separated image tags. " +
-  "Priority: subject > action > style > scene. " +
-  "No generic words, no duplicates, no sentences. Only pure keywords.";
+  "List 5-15 comma-separated image tags. Only keywords, no explanation.";
 
 /**
  * 构造 Workers AI 视觉模型 chat/completions 请求参数。
@@ -161,17 +159,10 @@ export async function generateImageDescription(
   }
   const desc = normalizeDesc(extractImageDesc(result));
   if (!desc) {
-    const record =
-      result && typeof result === "object"
-        ? (result as Record<string, unknown>)
-        : undefined;
-    const choice = Array.isArray(record?.choices)
-      ? (record?.choices as any[])[0]
-      : undefined;
-    const reason = record?.finish_reason ?? choice?.finish_reason;
+    const reason = getFinishReason(result);
     if (reason === "length" || reason === "max_tokens") {
       throw new Error(
-        "AI 输出被 token 上限截断，未生成描述；请重试或更换视觉模型"
+        "AI 模型的 token 额度在输出描述前用完了（推理模型会先消耗思考 token）；请增大 max_tokens、降低推理强度，或更换视觉模型"
       );
     }
     throw new Error("AI 接口未返回有效描述，请确认所选模型支持图片输入");
