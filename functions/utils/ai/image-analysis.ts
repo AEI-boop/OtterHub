@@ -38,9 +38,10 @@ const SUPPORTED_IMAGE_PREFIXES = [
 ];
 const AI_INPUT_MAX_BYTES = 2 * 1024 * 1024; // 仅用于内存文件的兜底限制
 
-// @cf/llava-hf/llava-1.5-7b-hf 已于 2026-11-20 退役，按 Cloudflare 官方公告迁至 Moondream 3.1
-export const AI_MODEL = "@cf/moondream/moondream3.1-9B-A2B";
-export const AI_MAX_TOKENS = 512;
+// Mistral Small 3.1 vision 在当前 Workers AI 绑定下约 1-2 秒返回描述；
+// 之前的 Moondream 3.1 在此部署返回空对象，导致 502 空结果。
+export const AI_MODEL = "@cf/mistralai/mistral-small-3.1-24b-instruct";
+export const AI_MAX_TOKENS = 256;
 
 export const AI_OUTPUT_PROMPT =
   "Return precise, comma-separated image tags. " +
@@ -48,17 +49,25 @@ export const AI_OUTPUT_PROMPT =
   "No generic words, no duplicates, no sentences. Only pure keywords.";
 
 /**
- * 构造 Moondream 3.1 图像分析请求参数。
+ * 构造 Workers AI 视觉模型 chat/completions 请求参数。
  */
 export function buildImageAnalysisInputs(
   buffer: ArrayBuffer,
   mimeType = "image/jpeg"
 ): Record<string, unknown> {
   return {
-    task: "query",
-    image: toImageDataUri(buffer, mimeType),
-    question: AI_OUTPUT_PROMPT,
-    reasoning: false,
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: AI_OUTPUT_PROMPT },
+          {
+            type: "image_url",
+            image_url: { url: toImageDataUri(buffer, mimeType) },
+          },
+        ],
+      },
+    ],
     max_tokens: AI_MAX_TOKENS,
   };
 }
@@ -80,6 +89,23 @@ export function extractImageDesc(result: unknown): string {
   if (typeof result === "string") return result;
   if (result && typeof result === "object" && !Array.isArray(result)) {
     const record = result as Record<string, unknown>;
+    const choices = record.choices;
+    if (Array.isArray(choices) && choices.length > 0) {
+      const content = (choices[0] as any)?.message?.content;
+      if (typeof content === "string" && content.trim()) return content;
+      if (Array.isArray(content)) {
+        const joined = content
+          .map((part: any) =>
+            typeof part === "string"
+              ? part
+              : typeof part?.text === "string"
+                ? part.text
+                : ""
+          )
+          .join(" ");
+        if (joined.trim()) return joined;
+      }
+    }
     for (const field of [
       "answer",
       "caption",
@@ -135,10 +161,14 @@ export async function generateImageDescription(
   }
   const desc = normalizeDesc(extractImageDesc(result));
   if (!desc) {
-    const reason =
+    const record =
       result && typeof result === "object"
-        ? (result as Record<string, unknown>).finish_reason
+        ? (result as Record<string, unknown>)
         : undefined;
+    const choice = Array.isArray(record?.choices)
+      ? (record?.choices as any[])[0]
+      : undefined;
+    const reason = record?.finish_reason ?? choice?.finish_reason;
     if (reason === "length" || reason === "max_tokens") {
       throw new Error(
         "AI 输出被 token 上限截断，未生成描述；请重试或更换视觉模型"

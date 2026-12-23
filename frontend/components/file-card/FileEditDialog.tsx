@@ -109,8 +109,12 @@ export function FileEditDialog({
       }
     } catch (error) {
       console.error("AI analysis error:", error);
+      const raw = error instanceof Error ? error.message : "未知错误";
+      const safeMessage = /^\s*<!doctype\s+html|^\s*<html[\s>]/i.test(raw)
+        ? "AI 服务暂时不可用（502），请稍后重试"
+        : raw.slice(0, 300);
       toast.error("AI分析失败", {
-        description: error instanceof Error ? error.message : "未知错误",
+        description: safeMessage,
       });
     } finally {
       setIsAnalyzing(false);

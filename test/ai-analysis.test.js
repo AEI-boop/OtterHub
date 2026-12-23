@@ -142,4 +142,38 @@ describe("Manual image analysis provider routing", function () {
     assert.equal(response.status, 200);
     assert.equal(body.data.desc, "red square, geometric");
   });
+
+  it("uses a vision model that returns non-empty content for the default Workers AI provider", async function () {
+    const calls = [];
+    const response = await route.fetch(
+      request(),
+      env(
+        { provider: "workers-ai", model: "grok-4.7" },
+        {
+          run: async (model, inputs) => {
+            calls.push({ model, inputs });
+            return {
+              choices: [
+                {
+                  message: { content: "lock, padlock, green, icon" },
+                  finish_reason: "stop",
+                },
+              ],
+            };
+          },
+        }
+      )
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.data.desc, "lock, padlock, green, icon");
+    assert.equal(calls.length, 1);
+    assert.notEqual(calls[0].model, "@cf/moondream/moondream3.1-9B-A2B");
+    assert.ok(
+      calls[0].inputs.messages?.[0]?.content?.[1]?.image_url?.url?.startsWith(
+        "data:image/png;base64,"
+      ),
+      "Workers AI request must use chat messages with an image data URI"
+    );
+  });
 });
