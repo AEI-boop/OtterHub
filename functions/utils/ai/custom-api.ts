@@ -1,5 +1,9 @@
 import type { StoredAiConfig } from "./config";
-import { isValidAiApiUrl, normalizeChatCompletionsUrl } from "./config";
+import {
+  isValidAiApiUrl,
+  normalizeChatCompletionsUrl,
+  buildThinkingPayload,
+} from "./config";
 import { toImageDataUri } from "./image-data";
 import { fetchWithValidatedRedirects, readTextLimited } from "./fetch-safe";
 
@@ -34,6 +38,19 @@ export function getFinishReason(data: unknown): string | undefined {
 }
 
 /**
+ * Provider-specific reasoning controls. There is no single OpenAI-compatible
+ * standard: DeepSeek/Qwen use enable_thinking, Gemini/OpenAI use reasoning_effort,
+ * Anthropic-style relays use thinking.type. "default" sends none of them.
+ */
+export function applyThinkingMode(
+  body: Record<string, unknown>,
+  mode: string | undefined
+): Record<string, unknown> {
+  const extras = buildThinkingPayload(mode as any);
+  return extras.length ? { ...body, ...extras[0] } : body;
+}
+
+/**
  * 在错误文本中抹掉 API Key，避免上游异常回显导致密钥泄露到前端或日志。
  */
 function redactSecret(text: string, secret?: string): string {
@@ -63,13 +80,21 @@ async function postChatCompletions(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const send = (payload: Record<string, unknown>) =>
+  let thinkingFallbackUsed = false;
+  const send = (payload: Record<string, unknown>, includeThinkingMode = true) =>
     fetchWithValidatedRedirects(
       endpoint,
       {
         method: "POST",
         headers,
-        body: JSON.stringify({ model: config.model, ...payload }),
+        body: JSON.stringify(
+          includeThinkingMode
+            ? applyThinkingMode(
+                { model: config.model, ...payload },
+                config.thinkingMode
+              )
+            : { model: config.model, ...payload }
+        ),
       },
       controller.signal,
       isValidAiApiUrl
@@ -80,6 +105,24 @@ async function postChatCompletions(
     let text = await readTextLimited(res);
 
     // 只在标准“参数不支持”400 错误时换字段重试，避免任意 4xx 造成重复付费调用。
+    // Some providers reject enable_thinking/thinking fields entirely (400 unsupported).
+    if (
+      !thinkingFallbackUsed &&
+      res.status === 400 &&
+      /(enable_thinking|reasoning_effort|thinking|max_tokens)/i.test(text) &&
+      /(unsupported|not supported|unknown|unrecognized|invalid)/i.test(text) &&
+      config.thinkingMode &&
+      config.thinkingMode !== "default"
+    ) {
+      thinkingFallbackUsed = true;
+      const fallbackBody: Record<string, unknown> = { ...body };
+      delete fallbackBody.enable_thinking;
+      delete fallbackBody.reasoning_effort;
+      delete fallbackBody.thinking;
+      res = await send(fallbackBody, false);
+      text = await readTextLimited(res);
+    }
+
     const maxTokenParamUnsupported =
       res.status === 400 &&
       /max_tokens/i.test(text) &&
@@ -127,22 +170,25 @@ export async function analyzeImageWithCustomApi(
 ): Promise<string> {
   const data = await postChatCompletions(
     config,
-    {
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: prompt },
-            {
-              type: "image_url",
-              image_url: { url: toImageDataUri(imageBuffer, mimeType) },
-            },
-          ],
-        },
-      ],
-      max_tokens: maxTokens,
-      stream: false,
-    },
+    applyThinkingMode(
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: prompt },
+              {
+                type: "image_url",
+                image_url: { url: toImageDataUri(imageBuffer, mimeType) },
+              },
+            ],
+          },
+        ],
+        max_tokens: maxTokens,
+        stream: false,
+      },
+      config.thinkingMode
+    ),
     60000
   );
 

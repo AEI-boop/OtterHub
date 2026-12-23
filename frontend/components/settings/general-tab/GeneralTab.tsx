@@ -42,7 +42,7 @@ import {
 import { TagSelector } from "@/components/TagSelector";
 import { SafeModeToggle } from "@/components/SafeModeToggle";
 import { ImageLoadModeToggle } from "@/components/ImageLoadModeToggle";
-import { ImageLoadMode, AiProvider } from "@shared/types";
+import { ImageLoadMode, AiProvider, AiThinkingMode } from "@shared/types";
 import { telegramWebhookApi } from "@/lib/api/telegram";
 import {
   Select,
@@ -123,6 +123,8 @@ export function GeneralTab({
   const [aiProvider, setAiProvider] = useState<AiProvider>("workers-ai");
   const [aiUrl, setAiUrl] = useState("");
   const [aiModel, setAiModel] = useState("");
+  const [aiThinkingMode, setAiThinkingMode] =
+    useState<AiThinkingMode>("default");
   const [aiKey, setAiKey] = useState("");
   const [aiHasKey, setAiHasKey] = useState(false);
   const [aiSaving, setAiSaving] = useState(false);
@@ -141,6 +143,7 @@ export function GeneralTab({
         );
         setAiUrl(cfg.apiUrl || "");
         setAiModel(cfg.model || "");
+        setAiThinkingMode(cfg.thinkingMode || "default");
         setAiHasKey(Boolean(cfg.hasApiKey));
       })
       .catch(() => {
@@ -168,6 +171,7 @@ export function GeneralTab({
         provider: aiProvider,
         apiUrl: aiUrl,
         model: aiModel,
+        thinkingMode: aiThinkingMode,
         apiKey: aiKey || undefined,
       });
       setAiHasKey(Boolean(view.hasApiKey));
@@ -187,6 +191,7 @@ export function GeneralTab({
         provider: aiProvider,
         apiUrl: aiUrl,
         model: aiModel,
+        thinkingMode: aiThinkingMode,
         apiKey: aiKey || undefined,
       });
       toast.success(result?.message || "连接成功");
@@ -204,6 +209,7 @@ export function GeneralTab({
         provider: aiProvider,
         apiUrl: aiUrl,
         model: aiModel,
+        thinkingMode: aiThinkingMode,
         clearApiKey: true,
       });
       setAiHasKey(Boolean(view.hasApiKey));
@@ -701,6 +707,31 @@ export function GeneralTab({
                     placeholder="例如 gpt-4o-mini"
                     className="h-9 text-xs rounded-lg bg-background/50"
                   />
+                </div>
+                <div className="grid gap-1.5">
+                  <Label className="text-xs text-muted-foreground">
+                    思考档位
+                  </Label>
+                  <Select
+                    value={aiThinkingMode}
+                    onValueChange={(value) =>
+                      setAiThinkingMode(value as AiThinkingMode)
+                    }
+                  >
+                    <SelectTrigger className="w-56 h-9 text-xs rounded-lg bg-background/50">
+                      <SelectValue placeholder="选择思考档位" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="default">默认（不传参数）</SelectItem>
+                      <SelectItem value="low">低推理</SelectItem>
+                      <SelectItem value="off">关闭思考（兼容模式）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground">
+                    推理模型（如
+                    deepseek-v4.1）关闭思考后更快；不同服务商字段名不同，
+                    不支持时会自动去掉该参数重试。
+                  </p>
                 </div>
                 <div className="grid gap-1.5">
                   <Label className="text-xs text-muted-foreground flex items-center gap-1.5">

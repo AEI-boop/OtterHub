@@ -9,6 +9,7 @@ import {
   getStoredAiConfig,
   toAiSettingsView,
   isValidAiApiUrl,
+  parseThinkingMode,
   type StoredAiConfig,
 } from "@utils/ai/config";
 import { testCustomAiConnection } from "@utils/ai/custom-api";
@@ -103,6 +104,13 @@ settingsRoutes.post("/ai", async (c) => {
       typeof body.apiUrl === "string" ? body.apiUrl.trim() : existing.apiUrl;
     const model =
       typeof body.model === "string" ? body.model.trim() : existing.model;
+    const thinkingMode =
+      body.thinkingMode === undefined
+        ? existing.thinkingMode
+        : parseThinkingMode(body.thinkingMode);
+    if (body.thinkingMode !== undefined && !thinkingMode) {
+      return fail(c, "不支持的思考档位", 400);
+    }
 
     if (apiUrl && apiUrl.length > 500) {
       return fail(c, "API 地址过长", 400);
@@ -138,6 +146,7 @@ settingsRoutes.post("/ai", async (c) => {
       apiUrl: apiUrl || undefined,
       model: model || undefined,
       apiKey,
+      thinkingMode,
     };
     await c.env.oh_file_url.put(CF.AI_CONFIG_KEY, JSON.stringify(next));
     return ok(c, toAiSettingsView(next), "AI 配置已更新");
@@ -172,6 +181,10 @@ settingsRoutes.post("/ai/test", async (c) => {
         typeof body?.apiKey === "string" && body.apiKey.trim()
           ? body.apiKey.trim()
           : stored.apiKey,
+      thinkingMode:
+        body?.thinkingMode === undefined
+          ? stored.thinkingMode
+          : parseThinkingMode(body.thinkingMode),
     };
 
     if (config.provider === "workers-ai") {

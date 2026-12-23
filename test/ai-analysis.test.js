@@ -235,4 +235,54 @@ describe("Manual image analysis provider routing", function () {
     assert.match(body.message, /502/);
     assert.ok(!body.message.includes("<!DOCTYPE"));
   });
+
+  it("sends provider reasoning controls when thinking mode is off", async function () {
+    let captured;
+    globalThis.fetch = async (url, init) => {
+      captured = JSON.parse(init.body);
+      return Response.json({
+        choices: [
+          { message: { content: "otter, icon" }, finish_reason: "stop" },
+        ],
+      });
+    };
+    const response = await route.fetch(
+      request(),
+      env({ ...custom, thinkingMode: "off" })
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(captured.enable_thinking, false);
+    assert.equal(captured.reasoning_effort, "none");
+    assert.deepEqual(captured.thinking, { type: "disabled" });
+  });
+
+  it("drops unsupported thinking fields once and retries with a plain request", async function () {
+    const bodies = [];
+    globalThis.fetch = async (url, init) => {
+      const payload = JSON.parse(init.body);
+      bodies.push(payload);
+      if (bodies.length === 1) {
+        return Response.json(
+          { error: { message: "Unsupported parameter: enable_thinking" } },
+          { status: 400 }
+        );
+      }
+      return Response.json({
+        choices: [
+          { message: { content: "otter, icon" }, finish_reason: "stop" },
+        ],
+      });
+    };
+    const response = await route.fetch(
+      request(),
+      env({ ...custom, thinkingMode: "off" })
+    );
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[1].enable_thinking, undefined);
+    assert.equal(bodies[1].reasoning_effort, undefined);
+    assert.equal(bodies[1].thinking, undefined);
+  });
 });

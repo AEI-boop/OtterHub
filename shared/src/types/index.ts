@@ -208,11 +208,13 @@ export const MAX_DESC_LENGTH = 300; // 最大描述长度
 // === AI 图片分析接口配置 ===
 
 export type AiProvider = "workers-ai" | "openai-compatible";
+export type AiThinkingMode = "default" | "low" | "off";
 
 export interface AiSettings {
   provider: AiProvider; // 默认 workers-ai（Cloudflare 内置）
   apiUrl?: string; // OpenAI 兼容接口地址（基础地址或完整 /chat/completions）
   model?: string; // 模型名称
+  thinkingMode?: AiThinkingMode; // 推理模型思考档位：default 原始 / low 低推理 / off 关闭思考
 }
 
 export interface AiSettingsView extends AiSettings {
@@ -223,6 +225,7 @@ export interface AiSettingsUpdate {
   provider: AiProvider;
   apiUrl?: string;
   model?: string;
+  thinkingMode?: AiThinkingMode;
   apiKey?: string; // 留空表示保持已保存的 Key
   clearApiKey?: boolean; // 清除已保存的 Key
 }

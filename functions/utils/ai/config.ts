@@ -1,4 +1,4 @@
-import type { AiProvider, AiSettingsView } from "@shared/types";
+import type { AiProvider, AiSettingsView, AiThinkingMode } from "@shared/types";
 import { CF } from "types";
 import { isValidUrl } from "@utils/proxy/url-guard";
 
@@ -7,6 +7,46 @@ export interface StoredAiConfig {
   apiUrl?: string;
   model?: string;
   apiKey?: string;
+  thinkingMode?: AiThinkingMode;
+}
+
+export const AI_THINKING_MODES: readonly AiThinkingMode[] = [
+  "default",
+  "low",
+  "off",
+];
+
+export function parseThinkingMode(value: unknown): AiThinkingMode | undefined {
+  return typeof value === "string" &&
+    (AI_THINKING_MODES as readonly string[]).includes(value)
+    ? (value as AiThinkingMode)
+    : undefined;
+}
+
+export type ThinkingPayload = Record<string, unknown>;
+
+/**
+ * Build provider-specific reasoning control fields. There is no single
+ * OpenAI-compatible standard: DeepSeek/Qwen use enable_thinking, OpenAI uses
+ * reasoning_effort, Anthropic-style relays use thinking.type.
+ * Returns [] when no extra parameter should be sent.
+ */
+export function buildThinkingPayload(
+  mode: AiThinkingMode | undefined
+): ThinkingPayload[] {
+  if (mode === "low") {
+    return [{ reasoning_effort: "low", enable_thinking: false }];
+  }
+  if (mode === "off") {
+    return [
+      {
+        enable_thinking: false,
+        reasoning_effort: "none",
+        thinking: { type: "disabled" },
+      },
+    ];
+  }
+  return [];
 }
 
 type KVReader = {
@@ -40,6 +80,7 @@ export async function getStoredAiConfig(kv: KVReader): Promise<StoredAiConfig> {
         typeof parsed.apiKey === "string" && parsed.apiKey
           ? parsed.apiKey
           : undefined,
+      thinkingMode: parseThinkingMode(parsed.thinkingMode),
     };
   } catch {
     return { provider: "workers-ai" };
@@ -54,6 +95,7 @@ export function toAiSettingsView(config: StoredAiConfig): AiSettingsView {
     provider: config.provider,
     apiUrl: config.apiUrl,
     model: config.model,
+    thinkingMode: config.thinkingMode,
     hasApiKey: Boolean(config.apiKey),
   };
 }
