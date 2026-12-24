@@ -10,6 +10,7 @@ import {
 import { Chunk, FileMetadata, FileType } from "@shared/types";
 import {
   extractKeyFromTrash,
+  isUnsatisfiableByteRange,
   parseRangeHeader,
   sortChunksAndCalculateSize,
   validateChunksForMerge,
@@ -134,12 +135,23 @@ export class R2Adapter extends BaseAdapter {
       headers.set("Content-Type", getContentTypeByExt(ext));
 
       const size = object.size;
-      const range = req?.headers.get("Range");
+      const rawRange = req?.headers.get("Range") ?? null;
 
       // 处理 Range 请求（使用通用工具函数）
-      const rangeResult = parseRangeHeader(range ?? null, size);
+      const rangeResult = parseRangeHeader(rawRange, size);
+      if (!rangeResult && isUnsatisfiableByteRange(rawRange)) {
+        void object.body?.cancel().catch(() => undefined);
+        return new Response(null, {
+          status: 416,
+          headers: {
+            "Content-Range": `bytes */${size}`,
+            "Accept-Ranges": "bytes",
+          },
+        });
+      }
       if (rangeResult) {
         const { start, end } = rangeResult;
+        void object.body?.cancel().catch(() => undefined);
 
         const partial = await this.env[this.bucketName].get(r2Key, {
           range: { offset: start, length: end - start + 1 },
@@ -231,10 +243,17 @@ export class R2Adapter extends BaseAdapter {
       headers.set("Accept-Ranges", "bytes");
 
       // 处理 Range 请求（使用通用工具函数）
-      const rangeResult = parseRangeHeader(
-        req?.headers.get("Range") || null,
-        totalSize
-      );
+      const rawRange = req?.headers.get("Range") || null;
+      const rangeResult = parseRangeHeader(rawRange, totalSize);
+      if (!rangeResult && isUnsatisfiableByteRange(rawRange)) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            "Content-Range": `bytes */${totalSize}`,
+            "Accept-Ranges": "bytes",
+          },
+        });
+      }
       if (rangeResult) {
         const { start, end } = rangeResult;
 

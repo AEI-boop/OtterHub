@@ -666,7 +666,7 @@ describe("API Endpoints", function () {
       assert.equal(res.status, 400);
     });
 
-    it("Share access stats: meta increments visits and list exposes lastAccessedAt", async function () {
+    it("Share access stats: successful raw downloads increment visits", async function () {
       this.timeout(15000);
       const form = new NativeFormData();
       form.append(
@@ -700,9 +700,12 @@ describe("API Endpoints", function () {
       const token = (await createRes.json()).data.token;
 
       const before = Date.now();
-      for (let i = 0; i < 2; i++) {
-        const metaRes = await fetch(`${API_URL}/share/${token}/meta`);
-        assert.equal(metaRes.status, 200);
+      const rawResponses = await Promise.all(
+        Array.from({ length: 10 }, () => fetch(`${API_URL}/share/${token}/raw`))
+      );
+      for (const rawRes of rawResponses) {
+        assert.equal(rawRes.status, 200);
+        assert.equal(await rawRes.text(), "share-stats-test");
       }
 
       const listRes = await fetch(`${API_URL}/share/list`, {
@@ -712,7 +715,7 @@ describe("API Endpoints", function () {
       const listBody = await listRes.json();
       const item = (listBody.data || []).find((s) => s.token === token);
       assert.ok(item, "share should appear in list");
-      assert.equal(item.visits, 2);
+      assert.equal(item.visits, 10);
       assert.ok(
         typeof item.lastAccessedAt === "number" &&
           item.lastAccessedAt >= before,
@@ -1176,6 +1179,280 @@ describe("API Endpoints", function () {
       assert.equal(resetRes.status, 200);
       const resetBody = await resetRes.json();
       assert.equal(resetBody.data.provider, "workers-ai");
+    });
+  });
+
+  describe("Batch A security & Range E2E", function () {
+    it("serves nosniff and sandbox CSP for active HTML/SVG content, nosniff-only for txt", async function () {
+      this.timeout(15000);
+      const upload = async (name, content, type) => {
+        const form = new NativeFormData();
+        form.append("file", new Blob([content], { type }), name);
+        form.append("nsfw", "false");
+        form.append("tags", "[]");
+        const res = await fetch(`${API_URL}/upload`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+          body: form,
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()).data;
+      };
+
+      const htmlKey = await upload(
+        "xss-check.html",
+        "<script>alert(1)</script>",
+        "text/html"
+      );
+      const txtKey = await upload("plain-check.txt", "hello", "text/plain");
+      const shareRes = await fetch(`${API_URL}/share/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({
+          type: "single",
+          fileKey: htmlKey,
+          expireIn: 3600,
+        }),
+      });
+      const token = (await shareRes.json()).data.token;
+
+      try {
+        const htmlResp = await fetch(`${API_URL}/file/${htmlKey}`);
+        assert.equal(htmlResp.status, 200);
+        assert.equal(htmlResp.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(
+          htmlResp.headers.get("content-security-policy"),
+          "sandbox"
+        );
+
+        const shareHtmlResp = await fetch(`${API_URL}/share/${token}/raw`);
+        assert.equal(shareHtmlResp.status, 200);
+        assert.equal(
+          shareHtmlResp.headers.get("x-content-type-options"),
+          "nosniff"
+        );
+        assert.equal(
+          shareHtmlResp.headers.get("content-security-policy"),
+          "sandbox"
+        );
+
+        const txtResp = await fetch(`${API_URL}/file/${txtKey}`);
+        assert.equal(txtResp.status, 200);
+        assert.equal(txtResp.headers.get("x-content-type-options"), "nosniff");
+        assert.equal(txtResp.headers.get("content-security-policy"), null);
+      } finally {
+        await fetch(`${API_URL}/share/revoke/${token}`, {
+          method: "DELETE",
+          headers: { Cookie: authCookie },
+        });
+        await fetch(`${API_URL}/file/${htmlKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        await fetch(`${API_URL}/file/${txtKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
+    });
+
+    it("blocks thumbnail IDOR when thumb id does not match public fileKey metadata", async function () {
+      this.timeout(15000);
+      const form = new NativeFormData();
+      form.append(
+        "file",
+        new Blob(["public-file"], { type: "text/plain" }),
+        "public-idor-check.txt"
+      );
+      form.append("nsfw", "false");
+      form.append("tags", "[]");
+      const upRes = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+        body: form,
+      });
+      assert.equal(upRes.status, 200);
+      const publicKey = (await upRes.json()).data;
+
+      try {
+        const res = await fetch(
+          `${API_URL}/file/arbitrary-private-tg-id/thumb?fileKey=${encodeURIComponent(publicKey)}`
+        );
+        assert.equal(res.status, 401);
+      } finally {
+        await fetch(`${API_URL}/file/${publicKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
+    });
+
+    it("handles clamped, suffix, and 416 Range requests on chunked files", async function () {
+      this.timeout(15000);
+      const parts = ["chunk-0-", "chunk-1-", "chunk-2-", "chunk-3!"];
+      const expected = parts.join("");
+      const totalSize = Buffer.byteLength(expected, "utf8");
+
+      const initRes = await fetch(`${API_URL}/upload/chunk/init`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          fileType: "doc",
+          fileName: "range-edge-test.txt",
+          fileSize: totalSize,
+          totalChunks: parts.length,
+          tags: [],
+        }),
+      });
+      const key = (await initRes.json()).data;
+
+      try {
+        await Promise.all(
+          parts.map((content, idx) => {
+            const form = new NativeFormData();
+            form.append("key", key);
+            form.append("chunkIndex", String(idx));
+            form.append(
+              "chunkFile",
+              new Blob([content], { type: "application/octet-stream" }),
+              `part-${idx}`
+            );
+            return fetch(`${API_URL}/upload/chunk`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${API_TOKEN}` },
+              body: form,
+            });
+          })
+        );
+
+        let complete = false;
+        for (let i = 0; i < 20; i++) {
+          const p = await fetch(
+            `${API_URL}/upload/chunk/progress?key=${encodeURIComponent(key)}`,
+            { headers: { Authorization: `Bearer ${API_TOKEN}` } }
+          );
+          if ((await p.json()).data?.complete) {
+            complete = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        assert.equal(complete, true);
+
+        const clamped = await fetch(`${API_URL}/file/${key}`, {
+          headers: {
+            Authorization: `Bearer ${API_TOKEN}`,
+            Range: "bytes=0-999999",
+          },
+        });
+        assert.equal(clamped.status, 206);
+        assert.equal(
+          clamped.headers.get("content-range"),
+          `bytes 0-${totalSize - 1}/${totalSize}`
+        );
+        assert.equal(await clamped.text(), expected);
+
+        const suffix = await fetch(`${API_URL}/file/${key}`, {
+          headers: {
+            Authorization: `Bearer ${API_TOKEN}`,
+            Range: "bytes=-6",
+          },
+        });
+        assert.equal(suffix.status, 206);
+        assert.equal(await suffix.text(), expected.slice(-6));
+
+        const badRange = await fetch(`${API_URL}/file/${key}`, {
+          headers: {
+            Authorization: `Bearer ${API_TOKEN}`,
+            Range: "bytes=99999-",
+          },
+        });
+        assert.equal(badRange.status, 416);
+        assert.equal(
+          badRange.headers.get("content-range"),
+          `bytes */${totalSize}`
+        );
+      } finally {
+        await fetch(`${API_URL}/file/${key}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
+    });
+
+    it("counts share visits only for non-Range or bytes=0- requests and cleans up on revoke", async function () {
+      this.timeout(15000);
+      const form = new NativeFormData();
+      form.append(
+        "file",
+        new Blob(["0123456789abcdefghij"], { type: "text/plain" }),
+        "share-range-stats.txt"
+      );
+      form.append("nsfw", "false");
+      form.append("tags", "[]");
+      const upRes = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${API_TOKEN}` },
+        body: form,
+      });
+      const fileKey = (await upRes.json()).data;
+
+      const createRes = await fetch(`${API_URL}/share/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: authCookie,
+        },
+        body: JSON.stringify({ type: "single", fileKey, expireIn: 3600 }),
+      });
+      const token = (await createRes.json()).data.token;
+
+      try {
+        const midRange = await fetch(`${API_URL}/share/${token}/raw`, {
+          headers: { Range: "bytes=5-10" },
+        });
+        assert.equal(midRange.status, 206);
+        assert.equal(await midRange.text(), "56789a");
+
+        const startRange = await fetch(`${API_URL}/share/${token}/raw`, {
+          headers: { Range: "bytes=0-4" },
+        });
+        assert.equal(startRange.status, 206);
+        assert.equal(await startRange.text(), "01234");
+
+        const listRes = await fetch(`${API_URL}/share/list`, {
+          headers: { Cookie: authCookie },
+        });
+        const listBody = await listRes.json();
+        const item = (listBody.data || []).find((s) => s.token === token);
+        assert.ok(item);
+        assert.equal(item.visits, 1);
+
+        const revokeRes = await fetch(`${API_URL}/share/revoke/${token}`, {
+          method: "DELETE",
+          headers: { Cookie: authCookie },
+        });
+        assert.equal(revokeRes.status, 200);
+
+        const listAfter = await fetch(`${API_URL}/share/list`, {
+          headers: { Cookie: authCookie },
+        });
+        const afterItem = ((await listAfter.json()).data || []).find(
+          (s) => s.token === token
+        );
+        assert.equal(afterItem, undefined);
+      } finally {
+        await fetch(`${API_URL}/file/${fileKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
     });
   });
 

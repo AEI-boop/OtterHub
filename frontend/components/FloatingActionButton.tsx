@@ -9,7 +9,12 @@ import { TrashSheet } from "./trash/TrashSheet";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { useState, useRef, useEffect } from "react";
 import { cn } from "@/lib/utils";
-import { useFileUIStore } from "@/stores/file";
+import {
+  clearAllSelection,
+  useFileDataStore,
+  useFileUIStore,
+} from "@/stores/file";
+import { usePreviewStore } from "@/stores/preview-store";
 
 /**
  * 悬浮操作按钮组件 (FAB)
@@ -105,9 +110,18 @@ export function FloatingActionButton() {
     try {
       await logout();
       toast.success("登出成功");
-      router.push("/login");
     } catch (error) {
       console.error("Logout failed:", error);
+    } finally {
+      useFileDataStore.getState().resetBuckets();
+      clearAllSelection();
+      usePreviewStore.getState().closeAll();
+      if (typeof window !== "undefined" && "caches" in window) {
+        await caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+          .catch(() => undefined);
+      }
       router.push("/login");
     }
   };

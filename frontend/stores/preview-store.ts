@@ -18,6 +18,7 @@ interface PreviewState {
   minimize: (type: PreviewType) => void;
   maximize: (type: PreviewType) => void;
   close: (type: PreviewType) => void;
+  closeAll: () => void;
 }
 
 export const usePreviewStore = create<PreviewState>((set) => ({
@@ -48,4 +49,11 @@ export const usePreviewStore = create<PreviewState>((set) => ({
     set((_state) => ({
       [type]: null,
     })),
+
+  closeAll: () =>
+    set({
+      audio: null,
+      video: null,
+      text: null,
+    }),
 }));

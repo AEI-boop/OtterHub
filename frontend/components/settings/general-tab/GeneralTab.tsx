@@ -729,8 +729,7 @@ export function GeneralTab({
                   </Select>
                   <p className="text-[11px] text-muted-foreground">
                     推理模型（如
-                    deepseek-v4.1）关闭思考后更快；不同服务商字段名不同，
-                    不支持时会自动去掉该参数重试。
+                    deepseek-v4.1）关闭思考后更快；若当前服务商不支持所选思考档位，测试或分析时会直接提示，切换回默认模式即可。
                   </p>
                 </div>
                 <div className="grid gap-1.5">

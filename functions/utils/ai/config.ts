@@ -35,7 +35,8 @@ export function buildThinkingPayload(
   mode: AiThinkingMode | undefined
 ): ThinkingPayload[] {
   if (mode === "low") {
-    return [{ reasoning_effort: "low", enable_thinking: false }];
+    // enable_thinking=false means disabled on DeepSeek/Qwen APIs, not low.
+    return [{ reasoning_effort: "low" }];
   }
   if (mode === "off") {
     return [

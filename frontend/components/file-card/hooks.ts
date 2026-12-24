@@ -70,12 +70,15 @@ export function useFileCardActions(file: FileItem) {
     toggleSelection(file.name, fileType);
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!confirm(`确定删除文件 ${file.metadata?.fileName} ?`)) return;
-    moveToTrash(file.name).then(() => {
-      moveToTrashLocal(file);
+    try {
+      await moveToTrash(file.name);
+      await moveToTrashLocal(file);
       toast.success("已移入回收站");
-    });
+    } catch (err: any) {
+      toast.error(err?.message || "移入回收站失败");
+    }
   };
 
   const handleCopyLink = () => {
@@ -184,13 +187,16 @@ export function useFileCardActions(file: FileItem) {
     });
   };
 
-  const handleToggleLike = () => {
-    toggleLike(file.name).then(() => {
+  const handleToggleLike = async () => {
+    try {
+      await toggleLike(file.name);
       updateFileMetadata(file.name, {
         ...file.metadata,
         liked: !file.metadata.liked,
       });
-    });
+    } catch (err: any) {
+      toast.error(err?.message || "操作失败");
+    }
   };
 
   const handleResumeUpload = () => {

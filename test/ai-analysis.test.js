@@ -257,7 +257,26 @@ describe("Manual image analysis provider routing", function () {
     assert.deepEqual(captured.thinking, { type: "disabled" });
   });
 
-  it("drops unsupported thinking fields once and retries with a plain request", async function () {
+  it("keeps low reasoning enabled instead of disabling it", async function () {
+    let captured;
+    globalThis.fetch = async (url, init) => {
+      captured = JSON.parse(init.body);
+      return Response.json({
+        choices: [
+          { message: { content: "otter, icon" }, finish_reason: "stop" },
+        ],
+      });
+    };
+    const response = await route.fetch(
+      request(),
+      env({ ...custom, thinkingMode: "low" })
+    );
+    assert.equal(response.status, 200);
+    assert.equal(captured.reasoning_effort, "low");
+    assert.equal(captured.enable_thinking, undefined);
+  });
+
+  it("reports unsupported thinking mode instead of silently disabling it", async function () {
     const bodies = [];
     globalThis.fetch = async (url, init) => {
       const payload = JSON.parse(init.body);
@@ -268,21 +287,15 @@ describe("Manual image analysis provider routing", function () {
           { status: 400 }
         );
       }
-      return Response.json({
-        choices: [
-          { message: { content: "otter, icon" }, finish_reason: "stop" },
-        ],
-      });
+      return Response.json({ choices: [] });
     };
     const response = await route.fetch(
       request(),
       env({ ...custom, thinkingMode: "off" })
     );
     const body = await response.json();
-    assert.equal(response.status, 200, JSON.stringify(body));
-    assert.equal(bodies.length, 2);
-    assert.equal(bodies[1].enable_thinking, undefined);
-    assert.equal(bodies[1].reasoning_effort, undefined);
-    assert.equal(bodies[1].thinking, undefined);
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.equal(bodies.length, 1);
+    assert.match(body.message, /不支持|思考档位/);
   });
 });

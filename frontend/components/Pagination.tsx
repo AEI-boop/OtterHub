@@ -80,10 +80,10 @@ export function Pagination({
       {hasMore && (
         <Button
           onClick={onLoadMore}
-          disabled={loading || error}
+          disabled={loading}
           variant="ghost"
           size="sm"
-          title={loading ? "加载中" : error ? "加载失败" : "加载更多"}
+          title={loading ? "加载中" : error ? "加载失败，点击重试" : "加载更多"}
           className="h-9 min-w-[36px] px-3 border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {loading ? (

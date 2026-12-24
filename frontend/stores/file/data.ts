@@ -47,6 +47,7 @@ interface FileDataState {
   moveToTrashLocal: (file: FileItem) => Promise<void>;
   restoreFromTrashLocal: (file: FileItem) => Promise<void>;
   updateFileMetadata: (name: string, metadata: FileMetadata) => void;
+  resetBuckets: () => void;
 }
 
 const emptyBucket = (): FileBucket => ({
@@ -214,10 +215,13 @@ export const useFileDataStore = create<FileDataState>()(
       moveToTrashLocal: async (file: FileItem) => {
         const fileType = getFileTypeFromKey(file.name);
         get().deleteFilesLocalByType([file.name], fileType);
-        file.name = trashPrefix + file.name;
-        // expiration 为绝对时间戳（秒）
-        file.expiration = Math.floor(Date.now() / 1000) + TRASH_EXPIRATION_TTL;
-        get().addFileLocal(file, FileType.Trash);
+        const trashedFile: FileItem = {
+          ...file,
+          name: trashPrefix + file.name,
+          // expiration 为绝对时间戳（秒）
+          expiration: Math.floor(Date.now() / 1000) + TRASH_EXPIRATION_TTL,
+        };
+        get().addFileLocal(trashedFile, FileType.Trash);
       },
 
       restoreFromTrashLocal: async (file: FileItem) => {
@@ -226,8 +230,12 @@ export const useFileDataStore = create<FileDataState>()(
           : file.name;
         const originalType = getFileTypeFromKey(originalKey);
         get().deleteFilesLocalByType([file.name], FileType.Trash);
-        file.name = originalKey;
-        get().addFileLocal(file, originalType);
+        const { expiration: _expiration, ...rest } = file;
+        const restoredFile: FileItem = {
+          ...rest,
+          name: originalKey,
+        };
+        get().addFileLocal(restoredFile, originalType);
       },
 
       deleteFilesLocal: (names: string[]) =>
@@ -302,6 +310,17 @@ export const useFileDataStore = create<FileDataState>()(
             {} as Record<FileType, FileBucket>
           );
           return { buckets: newBuckets };
+        }),
+
+      resetBuckets: () =>
+        set({
+          buckets: {
+            [FileType.Image]: emptyBucket(),
+            [FileType.Audio]: emptyBucket(),
+            [FileType.Video]: emptyBucket(),
+            [FileType.Document]: emptyBucket(),
+            [FileType.Trash]: emptyBucket(),
+          },
         }),
     }),
     {

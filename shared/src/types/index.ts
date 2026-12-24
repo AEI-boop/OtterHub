@@ -131,8 +131,8 @@ export interface SingleShareData {
   createdAt: number;
   expiresAt?: number;
   passwordHash?: string; // F1：访问密码的 SHA-256 hex（无密码则缺省）
-  visits?: number; // 分享页成功打开次数
-  lastAccessedAt?: number; // 最近一次成功访问时间戳
+  visits?: number; // 分享内容成功交付次数
+  lastAccessedAt?: number; // 最近一次成功交付时间戳
 }
 
 // 打包分享数据
@@ -145,8 +145,8 @@ export interface BundleShareData {
   createdAt: number;
   expiresAt?: number;
   passwordHash?: string; // F1：访问密码的 SHA-256 hex（无密码则缺省）
-  visits?: number; // 分享页成功打开次数
-  lastAccessedAt?: number; // 最近一次成功访问时间戳
+  visits?: number; // 分享内容成功交付次数
+  lastAccessedAt?: number; // 最近一次成功交付时间戳
 }
 
 // 分享数据联合类型
@@ -155,8 +155,8 @@ export type ShareData = SingleShareData | BundleShareData;
 // === 分享列表项类型（API /list 返回给前端） ===
 export type ShareListItem = {
   token: string;
-  visits?: number; // 分享页成功打开次数
-  lastAccessedAt?: number; // 最近一次成功访问时间戳
+  visits?: number; // 分享内容成功交付次数
+  lastAccessedAt?: number; // 最近一次成功交付时间戳
 } & (
   | {
       type: "single";

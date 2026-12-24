@@ -10,19 +10,46 @@ export function parseRangeHeader(
   range: string | null,
   fileSize: number
 ): { start: number; end: number } | null {
-  if (!range) return null;
+  if (!range || fileSize <= 0) return null;
 
-  const match = /bytes=(\d+)-(\d+)?/.exec(range);
+  const trimmed = range.trim();
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed);
   if (!match) return null;
 
-  const start = Number(match[1]);
-  const end = match[2] ? Number(match[2]) : fileSize - 1;
+  const [, startStr, endStr] = match;
+  if (!startStr && !endStr) return null;
 
-  if (start >= fileSize || end < start) {
+  // 后缀 Range：bytes=-N（MP4 读取尾部 moov 原子等场景常用）
+  if (!startStr) {
+    const suffixLength = Number(endStr);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return null;
+    const start = Math.max(0, fileSize - suffixLength);
+    return { start, end: fileSize - 1 };
+  }
+
+  const start = Number(startStr);
+  const rawEnd = endStr ? Number(endStr) : fileSize - 1;
+
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(rawEnd) ||
+    start < 0 ||
+    start >= fileSize ||
+    rawEnd < start
+  ) {
     return null;
   }
 
-  return { start, end };
+  return { start, end: Math.min(rawEnd, fileSize - 1) };
+}
+
+/**
+ * 判断 Range 头是否为单段 bytes= 请求（用于区分 416 与回退 200）。
+ */
+export function isUnsatisfiableByteRange(range: string | null): boolean {
+  return Boolean(
+    range && /^bytes=/i.test(range.trim()) && !range.includes(",")
+  );
 }
 
 /**
@@ -33,11 +60,19 @@ export function parseRangeHeader(
  * @param metadata 文件元数据
  * @returns 完整性检查结果
  */
-export function validateUploadCompletion(
-  metadata: FileMetadata,
-): { valid: boolean; uploaded: number; total: number; reason?: string } {
+export function validateUploadCompletion(metadata: FileMetadata): {
+  valid: boolean;
+  uploaded: number;
+  total: number;
+  reason?: string;
+} {
   if (!metadata?.chunkInfo) {
-    return { valid: false, uploaded: 0, total: 0, reason: "No chunkInfo in metadata" };
+    return {
+      valid: false,
+      uploaded: 0,
+      total: 0,
+      reason: "No chunkInfo in metadata",
+    };
   }
 
   const { chunkInfo } = metadata;
@@ -67,7 +102,7 @@ export function validateUploadCompletion(
  */
 export function validateChunksForMerge(
   chunks: Chunk[],
-  expectedTotal: number,
+  expectedTotal: number
 ): { valid: boolean; reason?: string } {
   if (chunks.length !== expectedTotal) {
     return {
@@ -79,7 +114,7 @@ export function validateChunksForMerge(
   // 检查分片索引是否连续（0, 1, 2, ..., total-1）
   const sortedIndices = [...chunks]
     .sort((a, b) => a.idx - b.idx)
-    .map(c => c.idx);
+    .map((c) => c.idx);
 
   for (let i = 0; i < expectedTotal; i++) {
     if (sortedIndices[i] !== i) {
@@ -115,10 +150,10 @@ export function sortChunksAndCalculateSize(chunks: Chunk[]): {
  */
 export function isUploadedChunk(
   metadata: FileMetadata,
-  chunkIndex: number,
+  chunkIndex: number
 ): boolean | null {
   if (!metadata?.chunkInfo) return null;
-  return metadata.chunkInfo.uploadedIndices?.includes(chunkIndex)
+  return metadata.chunkInfo.uploadedIndices?.includes(chunkIndex);
 }
 
 /**

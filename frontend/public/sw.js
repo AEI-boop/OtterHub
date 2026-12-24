@@ -1,5 +1,6 @@
-const CACHE_NAME = "otterhub-shell-v2";
+const CACHE_NAME = "otterhub-shell-v3";
 const OFFLINE_URL = "/offline.html";
+const PUBLIC_NAV_PATHS = new Set(["/login", OFFLINE_URL]);
 const PRECACHE_URLS = [
   "/login",
   OFFLINE_URL,
@@ -60,17 +61,18 @@ function isStaticAsset(requestUrl, request) {
 async function handleNavigation(request) {
   const cache = await caches.open(CACHE_NAME);
   const requestUrl = new URL(request.url);
-  const isProtectedShell =
-    requestUrl.pathname === "/" || requestUrl.pathname === "/index.html";
+  // 仅显式缓存公开的壳路由，避免私有 /file/*、/trash/*、/index 或带 ?pw= 的分享链接落入 CacheStorage
+  const isCacheableNav =
+    PUBLIC_NAV_PATHS.has(requestUrl.pathname) && !requestUrl.search;
 
   try {
     const response = await fetch(request);
-    if (response.ok && !response.redirected && !isProtectedShell) {
+    if (response.ok && !response.redirected && isCacheableNav) {
       cache.put(request, response.clone());
     }
     return response;
   } catch (error) {
-    if (!isProtectedShell) {
+    if (isCacheableNav) {
       const cachedPage = await cache.match(request);
       if (cachedPage) {
         return cachedPage;
@@ -91,6 +93,11 @@ async function handleStaticAsset(request) {
   const cached = await cache.match(request);
 
   if (cached) {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.pathname.startsWith("/_next/static/")) {
+      return cached;
+    }
+
     void fetch(request)
       .then((response) => {
         if (response.ok) {

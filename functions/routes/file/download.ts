@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 
 import { encodeContentDisposition } from "@utils/common";
+import { applyFileSecurityHeaders } from "@utils/response";
 import type { Env } from "../../types/hono";
 import { getAuthorizedFileAccess } from "./access";
 
@@ -20,9 +21,10 @@ downloadRoutes.get("/:key/download", async (c) => {
 
   headers.set(
     "Content-Disposition",
-    encodeContentDisposition(item.metadata.fileName, false),
+    encodeContentDisposition(item.metadata.fileName, false)
   );
   headers.set("Cache-Control", "private, no-store, max-age=0");
+  applyFileSecurityHeaders(headers);
 
   if (isPrivate) {
     headers.set("Vary", "Cookie, Authorization");

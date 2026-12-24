@@ -7,6 +7,17 @@ import { fail } from "@utils/response";
 
 export const thumbRoutes = new Hono<{ Bindings: Env }>();
 
+function extractRegisteredThumbId(thumbUrl: string | undefined): string | null {
+  if (!thumbUrl) return null;
+  const match = /^\/file\/([^/?#]+)\/thumb(?:[?#]|$)/.exec(thumbUrl);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
 thumbRoutes.get("/:key/thumb", async (c) => {
   const thumbFileId = c.req.param("key");
   const botToken = c.env.TG_BOT_TOKEN;
@@ -18,7 +29,19 @@ thumbRoutes.get("/:key/thumb", async (c) => {
     if (access instanceof Response) {
       return access;
     }
-    isPrivate = access.isPrivate;
+    const expectedThumbId = extractRegisteredThumbId(
+      access.item.metadata.thumbUrl
+    );
+    if (!expectedThumbId || expectedThumbId !== thumbFileId) {
+      // 防止借任意公开 fileKey 越权读取未关联的私有 Telegram file_id
+      const authorized = await isRequestAuthorized(c.env, c.req.raw);
+      if (!authorized) {
+        return fail(c, "Unauthorized access to thumbnail", 401);
+      }
+      isPrivate = true;
+    } else {
+      isPrivate = access.isPrivate;
+    }
   } else {
     // 未携带 fileKey 时无法判定主文件是否公开，按 fail-closed 要求登录态
     const authorized = await isRequestAuthorized(c.env, c.req.raw);

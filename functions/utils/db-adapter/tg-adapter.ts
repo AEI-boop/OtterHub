@@ -12,6 +12,7 @@ import {
   GeneralSettings,
 } from "@shared/types";
 import {
+  isUnsatisfiableByteRange,
   parseRangeHeader,
   sortChunksAndCalculateSize,
   validateChunksForMerge,
@@ -435,10 +436,30 @@ export class TGAdapter extends BaseAdapter {
     const { sortedChunks, totalSize } = sortChunksAndCalculateSize(chunks);
 
     // 解析 Range 请求
-    const rangeResult = parseRangeHeader(
-      req?.headers.get("Range") || null,
-      totalSize
-    );
+    const rawRange = req?.headers.get("Range") || null;
+    const rangeResult = parseRangeHeader(rawRange, totalSize);
+    if (!rangeResult && isUnsatisfiableByteRange(rawRange)) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          "Content-Range": `bytes */${totalSize}`,
+          "Accept-Ranges": "bytes",
+        },
+      });
+    }
+
+    if (totalSize === 0) {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": contentType,
+          "Content-Length": "0",
+          "Content-Disposition": encodeContentDisposition(metadata.fileName),
+          "Cache-Control": "public, max-age=3600",
+          "Accept-Ranges": "bytes",
+        },
+      });
+    }
 
     // 计算实际响应的字节范围
     const start = rangeResult ? rangeResult.start : 0;
@@ -452,10 +473,9 @@ export class TGAdapter extends BaseAdapter {
     // 创建连续流
     const stream = new ReadableStream({
       async start(controller) {
+        let fetchPromise: Promise<Response> | null = null;
         try {
           let currentOffset = 0;
-          let fetchPromise: Promise<Response> | null = null;
-          let nextChunkIdx = -1;
 
           // 找到起始分片索引
           let startChunkIdx = 0;
@@ -469,10 +489,31 @@ export class TGAdapter extends BaseAdapter {
             currentOffset += chunk.size;
           }
 
-          // 预读取第一个分片
-          if (startChunkIdx < sortedChunks.length) {
-            nextChunkIdx = startChunkIdx;
-          }
+          // 预读取逻辑放在循环外，显式传入目标分片的起止偏移，
+          // 避免闭包捕获当前分片 i 的 chunkStart/chunkEnd 导致预读 Range 错位。
+          const fetchChunk = async (
+            c: Chunk,
+            cStart: number,
+            cEnd: number,
+            forceRefresh = false
+          ) => {
+            const filePath = await getFilePath(c.file_id, forceRefresh);
+            if (!filePath) throw new Error(`Missing chunk ${c.idx}`);
+            const url = buildTgFileUrl(botToken, filePath);
+
+            // 计算该分片内的请求范围，并转换为相对于该分片的 Range
+            const reqStart = Math.max(cStart, start);
+            const reqEnd = Math.min(cEnd, end + 1);
+            const relativeStart = reqStart - cStart;
+            const relativeEnd = reqEnd - cStart;
+
+            // 始终使用 Range 请求以减少带宽消耗 (TG API range 包含边界值)
+            const headers: HeadersInit = {
+              Range: `bytes=${relativeStart}-${relativeEnd - 1}`,
+            };
+
+            return fetch(url, { headers });
+          };
 
           // 循环处理分片
           for (let i = startChunkIdx; i < sortedChunks.length; i++) {
@@ -483,36 +524,12 @@ export class TGAdapter extends BaseAdapter {
             // 如果当前分片已经超出请求范围，停止
             if (chunkStart > end) break;
 
-            // 触发当前分片的请求（如果还没触发）
-            // 或者如果已经有预读取的 promise，使用它
-            let response: Response;
-
-            // 预读取逻辑：始终保持 fetchPromise 是下一个要处理的请求
-            // 在处理当前分片的同时，启动下一个分片的请求
-            const fetchChunk = async (c: Chunk, forceRefresh = false) => {
-              const filePath = await getFilePath(c.file_id, forceRefresh);
-              if (!filePath) throw new Error(`Missing chunk ${c.idx}`);
-              const url = buildTgFileUrl(botToken, filePath);
-
-              // 计算该分片内的请求范围，并转换为相对于该分片的 Range
-              const reqStart = Math.max(chunkStart, start);
-              const reqEnd = Math.min(chunkEnd, end + 1);
-              const relativeStart = reqStart - chunkStart;
-              const relativeEnd = reqEnd - chunkStart;
-
-              // 始终使用 Range 请求以减少带宽消耗 (TG API range 包含边界值)
-              const headers: HeadersInit = {
-                Range: `bytes=${relativeStart}-${relativeEnd - 1}`,
-              };
-
-              return fetch(url, { headers });
-            };
-
+            // 触发当前分片的请求（如果还没触发），或消费已预读的 promise
             if (!fetchPromise) {
-              fetchPromise = fetchChunk(chunk);
+              fetchPromise = fetchChunk(chunk, chunkStart, chunkEnd);
             }
 
-            response = await fetchPromise;
+            let response = await fetchPromise;
             fetchPromise = null; // 消费掉
 
             // Telegram 链接有效期 1 小时，如遇 401/404 错误则强制刷新缓存并重试一次
@@ -520,16 +537,21 @@ export class TGAdapter extends BaseAdapter {
               console.log(
                 `[TGAdapter] Chunk ${chunk.idx} URL expired (Status: ${response.status}). Retrying...`
               );
-              response = await fetchChunk(chunk, true);
+              response = await fetchChunk(chunk, chunkStart, chunkEnd, true);
             }
 
             // 立即启动下一个分片的预读取
             if (i + 1 < sortedChunks.length) {
               const nextChunk = sortedChunks[i + 1];
               const nextChunkStart = chunkEnd;
+              const nextChunkEnd = nextChunkStart + nextChunk.size;
               // 仅当下一个分片在请求范围内时才预读
               if (nextChunkStart <= end) {
-                fetchPromise = fetchChunk(nextChunk);
+                fetchPromise = fetchChunk(
+                  nextChunk,
+                  nextChunkStart,
+                  nextChunkEnd
+                );
               }
             }
 
@@ -550,12 +572,17 @@ export class TGAdapter extends BaseAdapter {
 
           controller.close();
         } catch (err) {
+          if (fetchPromise) {
+            void fetchPromise
+              .then((r) => r.body?.cancel())
+              .catch(() => undefined);
+          }
           controller.error(err);
         }
       },
     });
 
-    const hasRange = Boolean(req?.headers.get("Range"));
+    const hasRange = Boolean(rangeResult);
 
     return new Response(stream, {
       status: hasRange ? 206 : 200,

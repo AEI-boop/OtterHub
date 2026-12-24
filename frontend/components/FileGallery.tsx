@@ -114,14 +114,14 @@ export function FileGallery() {
           {bucket.hasMore && (
             <Button
               onClick={fetchNextPage}
-              disabled={bucket.loading || bucket.error}
+              disabled={bucket.loading}
               variant="ghost"
               size="sm"
               title={
                 bucket.loading
                   ? "加载中"
                   : bucket.error
-                    ? "加载失败"
+                    ? "加载失败，点击重试"
                     : "加载更多"
               }
               className="h-8 w-8 p-0 border-primary/30 text-primary hover:bg-primary/10 disabled:opacity-50 disabled:cursor-not-allowed"

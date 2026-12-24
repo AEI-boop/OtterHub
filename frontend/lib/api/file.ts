@@ -224,64 +224,48 @@ export function getTrashFileUrl(key: string): string {
  * 彻底删除文件
  */
 export async function deleteFile(key: string): Promise<boolean> {
-  const res = await client.file[":key"].$delete({
-    param: { key },
-  });
-
-  if (!res.ok) {
-    return false;
-  }
-
-  const data = await res.json();
-  return data.success;
+  await unwrap(
+    client.file[":key"].$delete({
+      param: { key },
+    })
+  );
+  return true;
 }
 
 /**
  * 移动文件到回收站
  */
 export async function moveToTrash(key: string): Promise<boolean> {
-  const res = await client.trash[":key"].move.$post({
-    param: { key },
-  });
-
-  if (!res.ok) {
-    return false;
-  }
-
-  const data = await res.json();
-  return data.success;
+  await unwrap(
+    client.trash[":key"].move.$post({
+      param: { key },
+    })
+  );
+  return true;
 }
 
 /**
  * 从回收站恢复文件
  */
 export async function restoreFile(key: string): Promise<boolean> {
-  const res = await client.trash[":key"].restore.$post({
-    param: { key },
-  });
-
-  if (!res.ok) {
-    return false;
-  }
-
-  const data = await res.json();
-  return data.success;
+  await unwrap(
+    client.trash[":key"].restore.$post({
+      param: { key },
+    })
+  );
+  return true;
 }
 
 /**
  * 切换收藏状态
  */
 export async function toggleLike(key: string): Promise<boolean> {
-  const res = await client.file[":key"]["toggle-like"].$post({
-    param: { key },
-  });
-
-  if (!res.ok) {
-    return false;
-  }
-
-  const data = await res.json();
-  return data.success;
+  await unwrap(
+    client.file[":key"]["toggle-like"].$post({
+      param: { key },
+    })
+  );
+  return true;
 }
 
 /**

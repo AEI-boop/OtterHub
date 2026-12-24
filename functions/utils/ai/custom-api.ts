@@ -114,6 +114,9 @@ async function postChatCompletions(
       config.thinkingMode &&
       config.thinkingMode !== "default"
     ) {
+      if (/(enable_thinking|reasoning_effort|thinking)/i.test(text)) {
+        throw new Error("AI 服务不支持所选思考档位，请改用默认模式或更换模型");
+      }
       thinkingFallbackUsed = true;
       const fallbackBody: Record<string, unknown> = { ...body };
       delete fallbackBody.enable_thinking;

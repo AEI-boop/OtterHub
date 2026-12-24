@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { fail, ok } from "@utils/response";
+import { fail, ok, withFileSecurityHeaders } from "@utils/response";
 import { DBAdapterFactory } from "@utils/db-adapter";
 import type { Env, KVNamespace } from "../types/hono";
 import { getFileTypeByName } from "@utils/file";
@@ -91,34 +91,98 @@ async function getKVData<T>(kv: KVNamespace, key: string): Promise<T | null> {
 }
 
 /**
- * 分享访问统计：累加访问次数并记录最近访问时间。
- * - 覆盖写入时必须复用原分享的剩余有效期，否则会把临时分享写成永久有效。
+ * 分享内容交付统计：每次成功交付写一条唯一事件，避免 KV 读改写并发覆盖。
+ * - 事件复用分享剩余有效期，不会把临时分享写成永久有效。
  * - 统计写入失败不影响分享访问本身。
  */
 async function recordShareVisit(
   kv: KVNamespace,
-  shareKey: string,
-  shareData: ShareData
+  shareId: string,
+  expiresAt: number | undefined
 ): Promise<void> {
   try {
     const now = Date.now();
-    if (isShareExpired(shareData.expiresAt, now)) return;
+    if (isShareExpired(expiresAt, now)) return;
     // Workers KV requires expirationTtl >= 60s. Skip statistics close to expiry
     // instead of resetting the link to a later minimum TTL.
-    const ttl = getShareExpirationTtl(shareData.expiresAt, now);
+    const ttl = getShareExpirationTtl(expiresAt, now);
     if (ttl === null) return;
 
-    const next: ShareData = {
-      ...shareData,
-      visits: (shareData.visits ?? 0) + 1,
-      lastAccessedAt: now,
-    };
-    await kv.put(shareKey, JSON.stringify(next), {
-      expirationTtl: ttl,
-    });
+    // Unique append-only keys avoid lost increments from concurrent KV read/modify/write.
+    await kv.put(
+      `share-visit:${shareId}:${String(now).padStart(13, "0")}:${crypto.randomUUID()}`,
+      "1",
+      {
+        expirationTtl: ttl,
+      }
+    );
   } catch (error) {
     console.warn("[Share] Failed to record visit:", error);
   }
+}
+
+const shareVisitPrefix = "share-visit:";
+
+/**
+ * 仅统计普通 GET 或起始字节 Range（bytes=0-），避免视频/音频拖动产生大量 Range 请求
+ * 放大访问次数并耗尽 Cloudflare KV 每日免费写入额度。
+ */
+function shouldRecordShareVisit(request: Request): boolean {
+  const range = request.headers.get("Range");
+  if (!range) return true;
+  return /^bytes=0-/i.test(range.trim());
+}
+
+async function getAllShareVisitStats(
+  kv: KVNamespace
+): Promise<Map<string, { count: number; lastAccessedAt?: number }>> {
+  const statsMap = new Map<
+    string,
+    { count: number; lastAccessedAt?: number }
+  >();
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list({
+      prefix: shareVisitPrefix,
+      limit: 1000,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const key of page.keys ?? []) {
+      const match = /^share-visit:([^:]+):(\d{13}):/.exec(key.name);
+      if (!match) continue;
+      const shareId = match[1];
+      const ts = Number(match[2]);
+      const prev = statsMap.get(shareId) ?? { count: 0 };
+      statsMap.set(shareId, {
+        count: prev.count + 1,
+        lastAccessedAt: Math.max(prev.lastAccessedAt ?? 0, ts),
+      });
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return statsMap;
+}
+
+async function deleteShareVisitStats(
+  kv: KVNamespace,
+  shareId: string
+): Promise<void> {
+  const prefix = `${shareVisitPrefix}${shareId}:`;
+  let cursor: string | undefined;
+  do {
+    const page = await kv.list({
+      prefix,
+      limit: 1000,
+      ...(cursor ? { cursor } : {}),
+    });
+    const keys: Array<{ name: string }> = page.keys ?? [];
+    if (keys.length > 0) {
+      await Promise.all(
+        keys.map((k) => kv.delete(k.name).catch(() => undefined))
+      );
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
 }
 
 // --- Routes ---
@@ -232,17 +296,21 @@ app.get("/list", authMiddleware, async (c) => {
 
   const shares: ShareListItem[] = [];
   if (list && list.keys) {
-    // 并行读取分享数据，避免分享数量增长后串行 KV 往返造成线性延迟
-    const entries = await Promise.all(
-      list.keys.map(async (key: { name: string }) => ({
-        key,
-        data: await getKVData<ShareData>(kv, key.name),
-      }))
-    );
+    // 并行读取分享数据，并一次性聚合全部访问事件，避免 N+1 kv.list 调用
+    const [entries, allVisitStats] = await Promise.all([
+      Promise.all(
+        list.keys.map(async (key: { name: string }) => ({
+          key,
+          data: await getKVData<ShareData>(kv, key.name),
+        }))
+      ),
+      getAllShareVisitStats(kv),
+    ]);
     for (const { key, data } of entries) {
       if (data) {
         if (isShareExpired(data.expiresAt, Date.now())) continue;
         const token = key.name.replace(shareKeyPrefix, "");
+        const stats = allVisitStats.get(token);
         if (data.type === "bundle") {
           shares.push({
             token,
@@ -252,8 +320,8 @@ app.get("/list", authMiddleware, async (c) => {
             totalSize: data.totalSize,
             createdAt: data.createdAt,
             expiresAt: data.expiresAt,
-            visits: data.visits ?? 0,
-            lastAccessedAt: data.lastAccessedAt,
+            visits: (data.visits ?? 0) + (stats?.count ?? 0),
+            lastAccessedAt: stats?.lastAccessedAt ?? data.lastAccessedAt,
           });
         } else {
           shares.push({
@@ -264,8 +332,8 @@ app.get("/list", authMiddleware, async (c) => {
             fileSize: data.fileSize,
             createdAt: data.createdAt,
             expiresAt: data.expiresAt,
-            visits: data.visits ?? 0,
-            lastAccessedAt: data.lastAccessedAt,
+            visits: (data.visits ?? 0) + (stats?.count ?? 0),
+            lastAccessedAt: stats?.lastAccessedAt ?? data.lastAccessedAt,
           });
         }
       }
@@ -282,7 +350,10 @@ app.get("/list", authMiddleware, async (c) => {
 app.delete("/revoke/:token", authMiddleware, async (c) => {
   const shareToken = c.req.param("token");
   const kv = c.env.oh_file_url;
-  await kv.delete(`${shareKeyPrefix}${shareToken}`);
+  await Promise.all([
+    kv.delete(`${shareKeyPrefix}${shareToken}`),
+    deleteShareVisitStats(kv, shareToken),
+  ]);
 
   return ok(c, { success: true });
 });
@@ -311,7 +382,6 @@ app.get("/:token/meta", async (c) => {
 
   // 打包分享
   if (shareData.type === "bundle") {
-    await recordShareVisit(kv, shareKey, shareData);
     return ok(c, {
       type: "bundle",
       files: shareData.files,
@@ -328,8 +398,6 @@ app.get("/:token/meta", async (c) => {
   const fileType = getFileTypeByName(file?.metadata.fileName || "");
 
   if (!file) return fail(c, "File not found", 404);
-
-  await recordShareVisit(kv, shareKey, shareData);
 
   return ok(c, {
     type: "single",
@@ -374,14 +442,18 @@ app.get("/:token/raw", async (c) => {
     }
 
     const resp = await db.get(fileKey, c.req.raw);
-
-    return resp;
+    if (resp.ok && shouldRecordShareVisit(c.req.raw)) {
+      await recordShareVisit(kv, token, shareData.expiresAt);
+    }
+    return resp.ok ? withFileSecurityHeaders(resp) : resp;
   }
 
   // 单文件分享
   const resp = await db.get(shareData.fileKey, c.req.raw);
-
-  return resp;
+  if (resp.ok && shouldRecordShareVisit(c.req.raw)) {
+    await recordShareVisit(kv, token, shareData.expiresAt);
+  }
+  return resp.ok ? withFileSecurityHeaders(resp) : resp;
 });
 
 // 6. Download All Files as ZIP (Public)
@@ -422,7 +494,8 @@ app.get("/:token/download-all", async (c) => {
     shareData.files,
     db,
     c.req.url,
-    sanitizeArchiveName(zipName)
+    sanitizeArchiveName(zipName),
+    () => recordShareVisit(kv, token, shareData.expiresAt)
   );
 });
 
