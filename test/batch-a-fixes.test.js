@@ -3,14 +3,17 @@ const path = require("node:path");
 const esbuild = require("esbuild");
 const { ZipReader, BlobReader, TextWriter } = require("@zip.js/zip.js");
 
-function loadTsModule(entryRelPath) {
+function loadTsModule(
+  entryRelPath,
+  tsconfigRelPath = "functions/tsconfig.json"
+) {
   const code = esbuild.buildSync({
     entryPoints: [path.join(__dirname, "..", entryRelPath)],
     bundle: true,
     platform: "node",
     format: "cjs",
     target: "node20",
-    tsconfig: path.join(__dirname, "../functions/tsconfig.json"),
+    tsconfig: path.join(__dirname, "..", tsconfigRelPath),
     write: false,
     logLevel: "silent",
   }).outputFiles[0].text;
@@ -23,6 +26,10 @@ const sharedUtils = loadTsModule("functions/utils/db-adapter/shared-utils.ts");
 const { TGAdapter } = loadTsModule("functions/utils/db-adapter/tg-adapter.ts");
 const { createZipDownloadResponse, deduplicateFileName } = loadTsModule(
   "functions/utils/zip-download.ts"
+);
+const bucketCache = loadTsModule(
+  "frontend/lib/utils/bucket-cache.ts",
+  "frontend/tsconfig.json"
 );
 
 describe("Batch A unit regressions", function () {
@@ -250,6 +257,151 @@ describe("Batch A unit regressions", function () {
         "dup.txt": "first",
         "dup (1).txt": "second",
       });
+    });
+  });
+
+  describe("TGAdapter.get tgpath cache write waitUntil handling", function () {
+    let originalFetch;
+    let originalCaches;
+    let cacheStore;
+    let cachePutCount;
+
+    beforeEach(function () {
+      originalFetch = globalThis.fetch;
+      originalCaches = globalThis.caches;
+      cacheStore = new Map();
+      cachePutCount = 0;
+      globalThis.caches = {
+        open: async () => ({
+          match: async (req) => cacheStore.get(req.url)?.clone() ?? undefined,
+          put: async (req, res) => {
+            cachePutCount++;
+            await new Promise((r) => setTimeout(r, 15));
+            cacheStore.set(req.url, res.clone());
+          },
+          delete: async (req) => cacheStore.delete(req.url),
+        }),
+      };
+    });
+
+    afterEach(function () {
+      globalThis.fetch = originalFetch;
+      globalThis.caches = originalCaches;
+    });
+
+    function makeSingleEnv() {
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes("/getFile?file_id=tg_single_1")) {
+          return Response.json({
+            ok: true,
+            result: { file_path: "files/single.bin" },
+          });
+        }
+        if (u.endsWith("/files/single.bin")) {
+          return new Response("hello-single", { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const metadata = {
+        fileName: "single.bin",
+        fileSize: 12,
+        uploadedAt: Date.now(),
+        liked: false,
+      };
+      return {
+        env: {
+          TG_BOT_TOKEN: "test-bot-token",
+          oh_file_url: {
+            getWithMetadata: async () => ({ value: "", metadata }),
+          },
+        },
+        prefetched: { value: "", metadata },
+      };
+    }
+
+    it("registers tgpath cache write with waitUntil when provided", async function () {
+      const { env, prefetched } = makeSingleEnv();
+      const adapter = new TGAdapter(env, "oh_file_url");
+      const pending = [];
+      const resp = await adapter.get(
+        "doc:tg_single_1.bin",
+        new Request("http://localhost/file/doc:tg_single_1.bin"),
+        prefetched,
+        (p) => pending.push(p)
+      );
+
+      assert.equal(resp.status, 200);
+      assert.equal(await resp.text(), "hello-single");
+      assert.equal(pending.length, 1);
+      await Promise.all(pending);
+      assert.equal(cachePutCount, 1);
+      assert.equal(cacheStore.size, 1);
+    });
+
+    it("awaits tgpath cache write when waitUntil is omitted", async function () {
+      const { env, prefetched } = makeSingleEnv();
+      const adapter = new TGAdapter(env, "oh_file_url");
+      const resp = await adapter.get(
+        "doc:tg_single_1.bin",
+        new Request("http://localhost/file/doc:tg_single_1.bin"),
+        prefetched
+      );
+
+      assert.equal(resp.status, 200);
+      assert.equal(await resp.text(), "hello-single");
+      assert.equal(cachePutCount, 1);
+      assert.equal(cacheStore.size, 1);
+    });
+  });
+
+  describe("frontend bucket-cache helper", function () {
+    let originalWindow;
+
+    beforeEach(function () {
+      originalWindow = globalThis.window;
+      const store = new Map();
+      globalThis.window = {
+        sessionStorage: {
+          getItem: (k) => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => store.set(k, String(v)),
+          removeItem: (k) => store.delete(k),
+        },
+      };
+    });
+
+    afterEach(function () {
+      globalThis.window = originalWindow;
+    });
+
+    it("stores, reads, clears snapshots and skips trash bucket", function () {
+      const snap = {
+        items: [
+          {
+            name: "img:1.png",
+            metadata: {
+              fileName: "1.png",
+              fileSize: 100,
+              uploadedAt: 1,
+              liked: false,
+            },
+          },
+        ],
+        cursor: "cursor-page-1",
+        hasMore: true,
+        savedAt: 123,
+      };
+
+      bucketCache.writeBucketCache("img", snap);
+      assert.deepEqual(bucketCache.readBucketCache("img"), snap);
+
+      // Trash must never be cached
+      bucketCache.writeBucketCache("trash", snap);
+      assert.equal(bucketCache.readBucketCache("trash"), null);
+
+      bucketCache.clearBucketCache();
+      assert.equal(bucketCache.readBucketCache("img"), null);
     });
   });
 });

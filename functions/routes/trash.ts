@@ -6,6 +6,14 @@ import type { Env } from "../types/hono";
 import { authMiddleware } from "../middleware/auth";
 import { fail, ok, withFileSecurityHeaders } from "@utils/response";
 
+function getWaitUntil(c: any): ((p: Promise<any>) => void) | undefined {
+  try {
+    return c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    return undefined;
+  }
+}
+
 export const trashRoutes = new Hono<{ Bindings: Env }>();
 
 // 所有回收站接口都需要认证
@@ -16,7 +24,7 @@ trashRoutes.get("/:key", async (c) => {
   const trashKey = c.req.param("key");
   try {
     const db = DBAdapterFactory.getAdapter(c.env);
-    const resp = await db.get(trashKey, c.req.raw);
+    const resp = await db.get(trashKey, c.req.raw, undefined, getWaitUntil(c));
     if (!resp.ok) return resp;
     return withFileSecurityHeaders(resp, (headers) => {
       headers.set("Cache-Control", "private, no-store, max-age=0");

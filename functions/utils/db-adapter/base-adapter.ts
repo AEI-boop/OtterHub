@@ -45,7 +45,8 @@ export abstract class BaseAdapter implements DBAdapter {
   abstract get(
     key: string,
     req?: Request,
-    prefetched?: PrefetchedFileItem
+    prefetched?: PrefetchedFileItem,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response>;
 
   abstract delete(key: string): Promise<{ isDeleted: boolean }>;

@@ -31,11 +31,12 @@ export interface DBAdapter {
     waitUntil?: (promise: Promise<any>) => void
   ): Promise<{ chunkIndex: number }>;
 
-  // 获取文件，永远返回Response（可传入已读取的 metadata/value 避免重复 KV 读取）
+  // 获取文件，永远返回Response（可传入已读取的 metadata/value 避免重复 KV 读取，传入 waitUntil 确保异步缓存写入不被运行时取消）
   get(
     key: string,
     req?: Request,
-    prefetched?: PrefetchedFileItem
+    prefetched?: PrefetchedFileItem,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response>;
 
   // 删除文件

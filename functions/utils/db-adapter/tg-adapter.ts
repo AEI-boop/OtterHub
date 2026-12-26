@@ -44,7 +44,8 @@ export class TGAdapter extends BaseAdapter {
 
   private async getCachedTgFilePath(
     fileId: string,
-    forceRefresh: boolean = false
+    forceRefresh: boolean = false,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<string | null> {
     if (!forceRefresh) {
       try {
@@ -63,13 +64,21 @@ export class TGAdapter extends BaseAdapter {
     const filePath = await getTgFilePath(fileId, this.env.TG_BOT_TOKEN);
     if (!filePath) return null;
 
-    // 异步回写缓存，不阻塞当前文件首字节响应
-    void putTextToCache("tgpath", fileId, filePath, 3300).catch((error) => {
-      console.warn(
-        `[TGAdapter] Cache write failed for fileId: ${fileId}`,
-        error
-      );
-    });
+    // 接入 executionCtx.waitUntil 避免 Workers 响应结束后取消异步缓存写入；
+    // 无 waitUntil（如单元测试/CLI 调用）时等待写入完成以保证确定性。
+    const cacheWrite = putTextToCache("tgpath", fileId, filePath, 3300).catch(
+      (error) => {
+        console.warn(
+          `[TGAdapter] Cache write failed for fileId: ${fileId}`,
+          error
+        );
+      }
+    );
+    if (waitUntil) {
+      waitUntil(cacheWrite);
+    } else {
+      await cacheWrite;
+    }
 
     return filePath;
   }
@@ -290,7 +299,8 @@ export class TGAdapter extends BaseAdapter {
   async get(
     key: string,
     req?: Request,
-    prefetched?: PrefetchedFileItem
+    prefetched?: PrefetchedFileItem,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response> {
     const { isChunk } = getFileIdFromKey(key);
     const kv = this.env[this.kvName];
@@ -303,10 +313,10 @@ export class TGAdapter extends BaseAdapter {
 
     // 检查是否为分片合并文件（依据 metadata.chunkInfo）
     if (metadata.chunkInfo && isChunk) {
-      return await this.getMergedFile(key, req, metadata, value);
+      return await this.getMergedFile(key, req, metadata, value, waitUntil);
     }
 
-    return await this.getSingleFile(key, req, metadata);
+    return await this.getSingleFile(key, req, metadata, waitUntil);
   }
 
   /**
@@ -315,14 +325,15 @@ export class TGAdapter extends BaseAdapter {
   private async getSingleFile(
     key: string,
     req: Request | undefined,
-    metadata: FileMetadata
+    metadata: FileMetadata,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response> {
     try {
       const { fileId } = getFileIdFromKey(key);
       const ext = key.substring(key.lastIndexOf(".") + 1);
       const contentType = getContentTypeByExt(ext);
 
-      let filePath = await this.getCachedTgFilePath(fileId);
+      let filePath = await this.getCachedTgFilePath(fileId, false, waitUntil);
       if (!filePath) {
         return failResponse(`File not found for key: ${key}`, 404);
       }
@@ -352,7 +363,7 @@ export class TGAdapter extends BaseAdapter {
         console.log(
           `[TGAdapter] TG URL expired or invalid (Status: ${tgResp.status}). Retrying for key: ${key}`
         );
-        filePath = await this.getCachedTgFilePath(fileId, true);
+        filePath = await this.getCachedTgFilePath(fileId, true, waitUntil);
         if (!filePath) {
           return failResponse(
             `File not found for key: ${key} after retry`,
@@ -391,7 +402,8 @@ export class TGAdapter extends BaseAdapter {
     key: string,
     req: Request | undefined,
     metadata: FileMetadata,
-    value: string | ReadableStream | ArrayBuffer | null
+    value: string | ReadableStream | ArrayBuffer | null,
+    waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response> {
     const ext = key.substring(key.lastIndexOf(".") + 1);
     const contentType = getContentTypeByExt(ext);
@@ -469,7 +481,7 @@ export class TGAdapter extends BaseAdapter {
     // 准备上下文
     const botToken = this.env.TG_BOT_TOKEN;
     const getFilePath = (fileId: string, forceRefresh = false) =>
-      this.getCachedTgFilePath(fileId, forceRefresh);
+      this.getCachedTgFilePath(fileId, forceRefresh, waitUntil);
 
     // 创建连续流
     const stream = new ReadableStream({

@@ -112,7 +112,8 @@ export class R2Adapter extends BaseAdapter {
   async get(
     key: string,
     req?: Request,
-    prefetched?: PrefetchedFileItem
+    prefetched?: PrefetchedFileItem,
+    _waitUntil?: (promise: Promise<any>) => void
   ): Promise<Response> {
     const { isChunk } = getFileIdFromKey(key);
     if (isChunk) {

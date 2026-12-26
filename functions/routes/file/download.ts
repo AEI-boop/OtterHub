@@ -5,6 +5,14 @@ import { applyFileSecurityHeaders } from "@utils/response";
 import type { Env } from "../../types/hono";
 import { getAuthorizedFileAccess } from "./access";
 
+function getWaitUntil(c: any): ((p: Promise<any>) => void) | undefined {
+  try {
+    return c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    return undefined;
+  }
+}
+
 export const downloadRoutes = new Hono<{ Bindings: Env }>();
 
 downloadRoutes.get("/:key/download", async (c) => {
@@ -16,7 +24,7 @@ downloadRoutes.get("/:key/download", async (c) => {
   }
 
   const { db, item, isPrivate } = access;
-  const resp = await db.get(key, c.req.raw);
+  const resp = await db.get(key, c.req.raw, item, getWaitUntil(c));
   const headers = new Headers(resp.headers);
 
   headers.set(

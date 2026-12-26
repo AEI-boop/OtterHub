@@ -24,6 +24,14 @@ const app = new Hono<{ Bindings: Env }>();
 
 const shareKeyPrefix = "share:";
 
+function getWaitUntil(c: any): ((p: Promise<any>) => void) | undefined {
+  try {
+    return c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    return undefined;
+  }
+}
+
 // --- Helpers ---
 
 /**
@@ -441,7 +449,7 @@ app.get("/:token/raw", async (c) => {
       return fail(c, "File not in this share", 404);
     }
 
-    const resp = await db.get(fileKey, c.req.raw);
+    const resp = await db.get(fileKey, c.req.raw, undefined, getWaitUntil(c));
     if (resp.ok && shouldRecordShareVisit(c.req.raw)) {
       await recordShareVisit(kv, token, shareData.expiresAt);
     }
@@ -449,7 +457,12 @@ app.get("/:token/raw", async (c) => {
   }
 
   // 单文件分享
-  const resp = await db.get(shareData.fileKey, c.req.raw);
+  const resp = await db.get(
+    shareData.fileKey,
+    c.req.raw,
+    undefined,
+    getWaitUntil(c)
+  );
   if (resp.ok && shouldRecordShareVisit(c.req.raw)) {
     await recordShareVisit(kv, token, shareData.expiresAt);
   }

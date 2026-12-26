@@ -1373,6 +1373,21 @@ describe("API Endpoints", function () {
       const pubContent = "hello-head-public";
       const pubKey = await upload("head-pub.txt", pubContent, []);
       const privKey = await upload("head-priv.txt", "secret-head", ["private"]);
+      const initChunkRes = await fetch(`${API_URL}/upload/chunk/init`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          fileType: "doc",
+          fileName: "incomplete-head.bin",
+          fileSize: 1024,
+          totalChunks: 2,
+        }),
+      });
+      assert.equal(initChunkRes.status, 200);
+      const incompleteChunkKey = (await initChunkRes.json()).data;
 
       try {
         const pubHead = await fetch(`${API_URL}/file/${pubKey}`, {
@@ -1407,12 +1422,25 @@ describe("API Endpoints", function () {
           privCc.includes("private") && privCc.includes("no-cache"),
           `unexpected private cache-control: ${privCc}`
         );
+
+        const incompleteHead = await fetch(
+          `${API_URL}/file/${incompleteChunkKey}`,
+          {
+            method: "HEAD",
+            headers: { Authorization: `Bearer ${API_TOKEN}` },
+          }
+        );
+        assert.equal(incompleteHead.status, 425);
       } finally {
         await fetch(`${API_URL}/file/${pubKey}`, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${API_TOKEN}` },
         });
         await fetch(`${API_URL}/file/${privKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        await fetch(`${API_URL}/file/${incompleteChunkKey}`, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${API_TOKEN}` },
         });
@@ -1452,6 +1480,30 @@ describe("API Endpoints", function () {
         });
         assert.equal(pub304.status, 304);
         assert.equal(await pub304.text(), "");
+
+        // 重命名后 ETag 必须变更，携带旧 If-None-Match 应返回 200 与新文件名
+        const renameRes = await fetch(`${API_URL}/file/${pubKey}/meta`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${API_TOKEN}`,
+          },
+          body: JSON.stringify({ fileName: "etag-pub-renamed.txt" }),
+        });
+        assert.equal(renameRes.status, 200);
+
+        const pubAfterRename = await fetch(`${API_URL}/file/${pubKey}`, {
+          headers: { "If-None-Match": pubEtag },
+        });
+        assert.equal(pubAfterRename.status, 200);
+        const renamedEtag = pubAfterRename.headers.get("etag");
+        assert.ok(renamedEtag && renamedEtag !== pubEtag);
+        assert.ok(
+          (pubAfterRename.headers.get("content-disposition") || "").includes(
+            "etag-pub-renamed.txt"
+          )
+        );
+        assert.equal(await pubAfterRename.text(), "etag-public-body");
 
         const privGet = await fetch(`${API_URL}/file/${privKey}`, {
           headers: { Authorization: `Bearer ${API_TOKEN}` },

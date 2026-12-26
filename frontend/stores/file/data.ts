@@ -11,71 +11,38 @@ import {
   FileType,
   TRASH_EXPIRATION_TTL,
 } from "@shared/types";
+import {
+  readBucketCache,
+  writeBucketCache,
+  clearBucketCache,
+} from "@/lib/utils/bucket-cache";
 import { storeKey } from "..";
 
 const KV_FETCH_BATCH_SIZE = 200;
-const BUCKET_CACHE_KEY = "oh_bucket_cache_v1";
 const RECENT_UPLOAD_GRACE_MS = 60_000;
-
-type CachedBucketSnapshot = {
-  items: FileItem[];
-  cursor?: string;
-  hasMore: boolean;
-  savedAt: number;
-};
+const REFRESH_COOLDOWN_MS = 15_000;
 
 type FileBucket = {
   items: FileItem[];
   cursor?: string;
   hasMore: boolean;
+  firstPageCursor?: string;
+  firstPageHasMore?: boolean;
+  lastRefreshedAt?: number;
   loading: boolean;
   refreshing: boolean;
   initialized: boolean;
   error: boolean;
 };
 
-function readBucketCache(type: FileType): CachedBucketSnapshot | null {
-  if (typeof window === "undefined" || type === FileType.Trash) return null;
-  try {
-    const raw = window.sessionStorage.getItem(BUCKET_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<
-      Record<FileType, CachedBucketSnapshot>
-    >;
-    const snap = parsed[type];
-    if (!snap || !Array.isArray(snap.items)) return null;
-    return snap;
-  } catch {
-    return null;
-  }
-}
-
-function writeBucketCache(type: FileType, bucket: FileBucket): void {
-  if (typeof window === "undefined" || type === FileType.Trash) return;
-  try {
-    const raw = window.sessionStorage.getItem(BUCKET_CACHE_KEY);
-    const existing = raw
-      ? (JSON.parse(raw) as Partial<Record<FileType, CachedBucketSnapshot>>)
-      : {};
-    existing[type] = {
-      items: bucket.items.slice(0, KV_FETCH_BATCH_SIZE),
-      cursor: bucket.cursor,
-      hasMore: bucket.hasMore,
-      savedAt: Date.now(),
-    };
-    window.sessionStorage.setItem(BUCKET_CACHE_KEY, JSON.stringify(existing));
-  } catch {
-    // 忽略配额或隐私模式异常
-  }
-}
-
-function clearBucketCache(): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(BUCKET_CACHE_KEY);
-  } catch {
-    // 忽略异常
-  }
+function writeBucketCacheSafe(type: FileType, bucket: FileBucket): void {
+  const isSinglePage = bucket.items.length <= KV_FETCH_BATCH_SIZE;
+  writeBucketCache(type, {
+    items: bucket.items.slice(0, KV_FETCH_BATCH_SIZE),
+    cursor: isSinglePage ? bucket.cursor : bucket.firstPageCursor,
+    hasMore: isSinglePage ? bucket.hasMore : (bucket.firstPageHasMore ?? true),
+    savedAt: Date.now(),
+  });
 }
 
 /**
@@ -130,6 +97,9 @@ const emptyBucket = (): FileBucket => ({
   items: [],
   cursor: undefined,
   hasMore: true,
+  firstPageCursor: undefined,
+  firstPageHasMore: true,
+  lastRefreshedAt: undefined,
   loading: false,
   refreshing: false,
   initialized: false,
@@ -164,6 +134,9 @@ export const useFileDataStore = create<FileDataState>()(
                   items: cached.items,
                   cursor: cached.cursor,
                   hasMore: cached.hasMore,
+                  firstPageCursor: cached.cursor,
+                  firstPageHasMore: cached.hasMore,
+                  lastRefreshedAt: undefined,
                   initialized: true,
                   loading: false,
                   error: false,
@@ -204,6 +177,9 @@ export const useFileDataStore = create<FileDataState>()(
                   items: cached.items,
                   cursor: cached.cursor,
                   hasMore: cached.hasMore,
+                  firstPageCursor: cached.cursor,
+                  firstPageHasMore: cached.hasMore,
+                  lastRefreshedAt: undefined,
                   initialized: true,
                   loading: false,
                   error: false,
@@ -214,6 +190,13 @@ export const useFileDataStore = create<FileDataState>()(
             return;
           }
           await get().fetchBucket(type);
+          return;
+        }
+
+        if (
+          bucket.lastRefreshedAt &&
+          Date.now() - bucket.lastRefreshedAt < REFRESH_COOLDOWN_MS
+        ) {
           return;
         }
 
@@ -254,20 +237,33 @@ export const useFileDataStore = create<FileDataState>()(
 
           set((state) => {
             const prev = state.buckets[type];
-            const nextItems =
-              bucket.cursor !== undefined
-                ? mergeByName(prev.items, data.keys)
-                : keepRecentLocalItems(prev.items, data.keys);
+            const isFirstPage = bucket.cursor === undefined;
+            const nextItems = isFirstPage
+              ? keepRecentLocalItems(prev.items, data.keys)
+              : mergeByName(prev.items, data.keys);
+            const nextHasMore = !data.list_complete;
             const nextBucket: FileBucket = {
               items: nextItems,
               cursor: data.cursor,
-              hasMore: !data.list_complete,
+              hasMore: nextHasMore,
+              firstPageCursor: isFirstPage ? data.cursor : prev.firstPageCursor,
+              firstPageHasMore: isFirstPage
+                ? nextHasMore
+                : prev.firstPageHasMore,
+              lastRefreshedAt: isFirstPage ? Date.now() : prev.lastRefreshedAt,
               loading: false,
               refreshing: false,
               initialized: true,
               error: false,
             };
-            writeBucketCache(type, nextBucket);
+            if (isFirstPage) {
+              writeBucketCache(type, {
+                items: nextItems.slice(0, KV_FETCH_BATCH_SIZE),
+                cursor: data.cursor,
+                hasMore: nextHasMore,
+                savedAt: Date.now(),
+              });
+            }
             return {
               buckets: {
                 ...state.buckets,
@@ -316,10 +312,17 @@ export const useFileDataStore = create<FileDataState>()(
 
           set((state) => {
             const prev = state.buckets[type];
-            const nextItems = data.list_complete
-              ? keepRecentLocalItems(prev.items, data.keys)
-              : mergeByName(prev.items, data.keys);
-            const wasSinglePage = prev.items.length <= batchLimit;
+            const firstPageItems = keepRecentLocalItems(prev.items, data.keys);
+            const wasSinglePage =
+              prev.items.length <= batchLimit &&
+              prev.cursor === prev.firstPageCursor;
+            const nextItems =
+              data.list_complete || wasSinglePage
+                ? firstPageItems
+                : mergeByName(prev.items, data.keys);
+            const nextNames = new Set(nextItems.map((i) => i.name));
+            const hadRemoval = prev.items.some((i) => !nextNames.has(i.name));
+            const freshHasMore = !data.list_complete;
             const nextBucket: FileBucket = {
               ...prev,
               items: nextItems,
@@ -328,14 +331,24 @@ export const useFileDataStore = create<FileDataState>()(
               hasMore: data.list_complete
                 ? false
                 : wasSinglePage
-                  ? !data.list_complete
+                  ? freshHasMore
                   : prev.hasMore,
+              firstPageCursor: data.cursor,
+              firstPageHasMore: freshHasMore,
+              lastRefreshedAt: Date.now(),
               refreshing: false,
               initialized: true,
               error: false,
             };
-            writeBucketCache(type, nextBucket);
+            // 始终以最新第 1 页快照写入缓存，避免截断后的 items 与后续页 cursor/hasMore 错配
+            writeBucketCache(type, {
+              items: firstPageItems.slice(0, KV_FETCH_BATCH_SIZE),
+              cursor: data.cursor,
+              hasMore: freshHasMore,
+              savedAt: Date.now(),
+            });
             return {
+              ...(hadRemoval ? { listVersion: state.listVersion + 1 } : {}),
               buckets: {
                 ...state.buckets,
                 [type]: nextBucket,
@@ -385,16 +398,32 @@ export const useFileDataStore = create<FileDataState>()(
           }
 
           set((state) => {
+            const prev = state.buckets[type];
+            const isWithinFirstPage = accumulated.length <= KV_FETCH_BATCH_SIZE;
             const nextBucket: FileBucket = {
               items: accumulated,
               cursor,
               hasMore,
+              firstPageCursor: isWithinFirstPage
+                ? cursor
+                : prev.firstPageCursor,
+              firstPageHasMore: isWithinFirstPage
+                ? hasMore
+                : prev.firstPageHasMore,
+              lastRefreshedAt: prev.lastRefreshedAt,
               loading: false,
               refreshing: false,
               initialized: true,
               error: false,
             };
-            writeBucketCache(type, nextBucket);
+            if (isWithinFirstPage) {
+              writeBucketCache(type, {
+                items: accumulated,
+                cursor,
+                hasMore,
+                savedAt: Date.now(),
+              });
+            }
             return {
               buckets: {
                 ...state.buckets,
@@ -425,8 +454,11 @@ export const useFileDataStore = create<FileDataState>()(
             ...state.buckets[fileType],
             items: [...state.buckets[fileType].items, file],
           };
-          writeBucketCache(fileType, nextBucket);
+          if (nextBucket.items.length <= KV_FETCH_BATCH_SIZE) {
+            writeBucketCacheSafe(fileType, nextBucket);
+          }
           return {
+            listVersion: state.listVersion + 1,
             buckets: {
               ...state.buckets,
               [fileType]: nextBucket,
@@ -472,7 +504,7 @@ export const useFileDataStore = create<FileDataState>()(
                   (item) => !names.includes(item.name)
                 ),
               };
-              writeBucketCache(type as FileType, nextBucket);
+              writeBucketCacheSafe(type as FileType, nextBucket);
               acc[type as FileType] = nextBucket;
               return acc;
             },
@@ -507,7 +539,7 @@ export const useFileDataStore = create<FileDataState>()(
               (item) => !names.includes(item.name)
             ),
           };
-          writeBucketCache(type, nextBucket);
+          writeBucketCacheSafe(type, nextBucket);
           const newBuckets = {
             ...state.buckets,
             [type]: nextBucket,
@@ -539,14 +571,17 @@ export const useFileDataStore = create<FileDataState>()(
                 ),
               };
               if (bucket.items.some((item) => item.name === name)) {
-                writeBucketCache(type as FileType, nextBucket);
+                writeBucketCacheSafe(type as FileType, nextBucket);
               }
               acc[type as FileType] = nextBucket;
               return acc;
             },
             {} as Record<FileType, FileBucket>
           );
-          return { buckets: newBuckets };
+          return {
+            listVersion: state.listVersion + 1,
+            buckets: newBuckets,
+          };
         }),
 
       resetBuckets: () => {

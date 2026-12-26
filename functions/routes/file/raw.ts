@@ -1,7 +1,9 @@
 import { Hono } from "hono";
+import type { Chunk } from "@shared/types";
 import { getFromCache, putToCache } from "@utils/cache";
 import { encodeContentDisposition } from "@utils/common";
 import { getContentTypeByExt, getFileExt } from "@utils/file";
+import { validateChunksForMerge } from "@utils/db-adapter/shared-utils";
 import type { Env } from "../../types/hono";
 import {
   applyFileSecurityHeaders,
@@ -15,8 +17,29 @@ const PUBLIC_CACHE_CONTROL =
 // 私有文件允许浏览器私有缓存配合 If-None-Match 协商 304，共享缓存/CDN 不存，未登录仍被 401 拦截
 const PRIVATE_CACHE_CONTROL = "private, no-cache, must-revalidate";
 
-function buildFileEtag(key: string, fileSize?: number): string {
-  return `"oh-${key}-${fileSize ?? 0}"`;
+function getWaitUntil(c: any): ((p: Promise<any>) => void) | undefined {
+  try {
+    return c.executionCtx.waitUntil.bind(c.executionCtx);
+  } catch {
+    return undefined;
+  }
+}
+
+function shortHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function buildFileEtag(
+  key: string,
+  fileSize?: number,
+  fileName?: string
+): string {
+  return `"oh-${key}-${fileSize ?? 0}-${shortHash(fileName ?? "")}"`;
 }
 
 function matchesIfNoneMatch(
@@ -44,6 +67,22 @@ rawRoutes.on("HEAD", "/:key", async (c) => {
 
   const { item, isPrivate } = access;
   const { metadata } = item;
+
+  if (metadata.chunkInfo) {
+    let chunks: Chunk[] = [];
+    if (item.value) {
+      try {
+        chunks = JSON.parse(item.value);
+      } catch {
+        chunks = [];
+      }
+    }
+    const validation = validateChunksForMerge(chunks, metadata.chunkInfo.total);
+    if (!validation.valid) {
+      return new Response(null, { status: 425 });
+    }
+  }
+
   const headers = new Headers();
   headers.set("Content-Type", getContentTypeByExt(getFileExt(key)));
   if (typeof metadata.fileSize === "number" && metadata.fileSize >= 0) {
@@ -54,7 +93,7 @@ rawRoutes.on("HEAD", "/:key", async (c) => {
     encodeContentDisposition(metadata.fileName)
   );
   headers.set("Accept-Ranges", "bytes");
-  headers.set("ETag", buildFileEtag(key, metadata.fileSize));
+  headers.set("ETag", buildFileEtag(key, metadata.fileSize, metadata.fileName));
   applyFileSecurityHeaders(headers);
 
   if (isPrivate) {
@@ -76,12 +115,17 @@ rawRoutes.get("/:key", async (c) => {
   }
 
   const { db, item, isPrivate } = access;
-  const etag = buildFileEtag(key, item.metadata.fileSize);
+  const etag = buildFileEtag(
+    key,
+    item.metadata.fileSize,
+    item.metadata.fileName
+  );
+  const waitUntil = getWaitUntil(c);
 
   try {
     // Range 请求：明确不缓存
     if (c.req.header("Range")) {
-      const resp = await db.get(key, c.req.raw, item);
+      const resp = await db.get(key, c.req.raw, item, waitUntil);
       return withFileSecurityHeaders(
         resp,
         isPrivate
@@ -118,7 +162,7 @@ rawRoutes.get("/:key", async (c) => {
       }
     }
 
-    const rawResp = await db.get(key, c.req.raw, item);
+    const rawResp = await db.get(key, c.req.raw, item, waitUntil);
     const resp = withFileSecurityHeaders(rawResp, (headers) => {
       if (rawResp.status === 200) {
         headers.set("ETag", etag);

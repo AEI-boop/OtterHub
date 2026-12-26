@@ -114,9 +114,7 @@ export function FileGallery() {
   );
 
   const handleLoadMore = useCallback(() => {
-    startTransition(() => {
-      void fetchNextPage();
-    });
+    void fetchNextPage();
   }, [fetchNextPage]);
 
   // 瀑布流滚动接近底部时自动预加载下一页，避免手动点击卡顿
@@ -136,9 +134,7 @@ export function FileGallery() {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          startTransition(() => {
-            void fetchNextPage();
-          });
+          void fetchNextPage();
         }
       },
       { rootMargin: "600px" }

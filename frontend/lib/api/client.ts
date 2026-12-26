@@ -1,6 +1,7 @@
-import { hc } from 'hono/client'
-import { API_URL } from './config'
-import type { AppType } from '@functions/app'
+import { hc } from "hono/client";
+import { API_URL } from "./config";
+import { clearBucketCache } from "@/lib/utils/bucket-cache";
+import type { AppType } from "@functions/app";
 
 const customFetch: typeof fetch = async (input, init) => {
   // 确保请求携带 Cookie
@@ -9,10 +10,14 @@ const customFetch: typeof fetch = async (input, init) => {
     credentials: init?.credentials || "include",
   };
 
-  const res = await fetch(input, requestInit)
+  const res = await fetch(input, requestInit);
 
   if (res.status === 401) {
-    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+    if (
+      typeof window !== "undefined" &&
+      !window.location.pathname.startsWith("/login")
+    ) {
+      clearBucketCache();
       // 保存当前 URL 作为重定向目标
       const currentUrl = window.location.href;
       const redirectUrl = `/login?redirect=${encodeURIComponent(currentUrl)}`;
@@ -20,7 +25,7 @@ const customFetch: typeof fetch = async (input, init) => {
     }
   }
 
-  return res
-}
+  return res;
+};
 
-export const client = hc<AppType>(API_URL, { fetch: customFetch }) as any
+export const client = hc<AppType>(API_URL, { fetch: customFetch }) as any;

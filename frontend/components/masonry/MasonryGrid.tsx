@@ -42,7 +42,8 @@ export function MasonryGrid({
   }, []);
 
   const renderCard = useCallback(
-    ({ data }: { data: FileItem }) => <MasonryImageCard file={data} />,
+    ({ data }: { data: FileItem }) =>
+      data ? <MasonryImageCard file={data} /> : null,
     []
   );
 
@@ -54,6 +55,7 @@ export function MasonryGrid({
     <Masonry
       key={gridKey}
       items={files}
+      itemKey={(item, idx) => item?.name ?? idx}
       render={renderCard}
       columnWidth={columnWidth}
       columnGutter={columnGutter}

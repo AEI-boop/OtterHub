@@ -1,5 +1,6 @@
 import { client } from "./client";
 import { API_URL, unwrap } from "./config";
+import { clearBucketCache } from "@/lib/utils/bucket-cache";
 import {
   ApiResponse,
   ChunkUploadInitPayload,
@@ -25,6 +26,7 @@ export type ChunkProcessingProgress = {
 function redirectToLoginIfNeeded() {
   if (typeof window === "undefined") return;
   if (window.location.pathname.startsWith("/login")) return;
+  clearBucketCache();
   const currentUrl = window.location.href;
   const redirectUrl = `/login?redirect=${encodeURIComponent(currentUrl)}`;
   window.location.href = redirectUrl;
