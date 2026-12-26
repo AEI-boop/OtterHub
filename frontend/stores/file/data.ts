@@ -13,13 +13,70 @@ import {
 } from "@shared/types";
 import { storeKey } from "..";
 
+const KV_FETCH_BATCH_SIZE = 200;
+const BUCKET_CACHE_KEY = "oh_bucket_cache_v1";
+const RECENT_UPLOAD_GRACE_MS = 60_000;
+
+type CachedBucketSnapshot = {
+  items: FileItem[];
+  cursor?: string;
+  hasMore: boolean;
+  savedAt: number;
+};
+
 type FileBucket = {
   items: FileItem[];
   cursor?: string;
   hasMore: boolean;
   loading: boolean;
+  refreshing: boolean;
+  initialized: boolean;
   error: boolean;
 };
+
+function readBucketCache(type: FileType): CachedBucketSnapshot | null {
+  if (typeof window === "undefined" || type === FileType.Trash) return null;
+  try {
+    const raw = window.sessionStorage.getItem(BUCKET_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<
+      Record<FileType, CachedBucketSnapshot>
+    >;
+    const snap = parsed[type];
+    if (!snap || !Array.isArray(snap.items)) return null;
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+function writeBucketCache(type: FileType, bucket: FileBucket): void {
+  if (typeof window === "undefined" || type === FileType.Trash) return;
+  try {
+    const raw = window.sessionStorage.getItem(BUCKET_CACHE_KEY);
+    const existing = raw
+      ? (JSON.parse(raw) as Partial<Record<FileType, CachedBucketSnapshot>>)
+      : {};
+    existing[type] = {
+      items: bucket.items.slice(0, KV_FETCH_BATCH_SIZE),
+      cursor: bucket.cursor,
+      hasMore: bucket.hasMore,
+      savedAt: Date.now(),
+    };
+    window.sessionStorage.setItem(BUCKET_CACHE_KEY, JSON.stringify(existing));
+  } catch {
+    // 忽略配额或隐私模式异常
+  }
+}
+
+function clearBucketCache(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(BUCKET_CACHE_KEY);
+  } catch {
+    // 忽略异常
+  }
+}
 
 /**
  * 按文件名合并本地和服务端文件列表
@@ -31,14 +88,33 @@ function mergeByName(local: FileItem[], remote: FileItem[]): FileItem[] {
   return Array.from(map.values());
 }
 
+/** 保留最近 60 秒内本地新上传的条目，兼容 KV 最终一致性窗口 */
+function keepRecentLocalItems(
+  prevItems: FileItem[],
+  remoteKeys: FileItem[]
+): FileItem[] {
+  const remoteNames = new Set(remoteKeys.map((item) => item.name));
+  const now = Date.now();
+  const recentLocal = prevItems.filter(
+    (item) =>
+      !remoteNames.has(item.name) &&
+      typeof item.metadata?.uploadedAt === "number" &&
+      now - item.metadata.uploadedAt < RECENT_UPLOAD_GRACE_MS
+  );
+  return recentLocal.length > 0 ? [...remoteKeys, ...recentLocal] : remoteKeys;
+}
+
 interface FileDataState {
   activeType: FileType;
+  listVersion: number;
   buckets: Record<FileType, FileBucket>;
 
   // actions
+  initActiveBucket: () => Promise<void>;
   setActiveType: (type: FileType) => Promise<void>;
   fetchNextPage: () => Promise<void>;
   fetchBucket: (type: FileType) => Promise<void>;
+  refreshBucket: (type: FileType) => Promise<void>;
   fetchAllRemaining: (type?: FileType) => Promise<void>;
 
   addFileLocal: (file: FileItem, fileType: FileType) => void;
@@ -55,6 +131,8 @@ const emptyBucket = (): FileBucket => ({
   cursor: undefined,
   hasMore: true,
   loading: false,
+  refreshing: false,
+  initialized: false,
   error: false,
 });
 
@@ -62,12 +140,44 @@ export const useFileDataStore = create<FileDataState>()(
   persist(
     (set, get) => ({
       activeType: FileType.Image,
+      listVersion: 0,
       buckets: {
         [FileType.Image]: emptyBucket(),
         [FileType.Audio]: emptyBucket(),
         [FileType.Video]: emptyBucket(),
         [FileType.Document]: emptyBucket(),
         [FileType.Trash]: emptyBucket(),
+      },
+
+      initActiveBucket: async () => {
+        const type = get().activeType;
+        const current = get().buckets[type];
+
+        if (!current.initialized) {
+          const cached = readBucketCache(type);
+          if (cached) {
+            set((state) => ({
+              buckets: {
+                ...state.buckets,
+                [type]: {
+                  ...state.buckets[type],
+                  items: cached.items,
+                  cursor: cached.cursor,
+                  hasMore: cached.hasMore,
+                  initialized: true,
+                  loading: false,
+                  error: false,
+                },
+              },
+            }));
+            await get().refreshBucket(type);
+            return;
+          }
+          await get().fetchBucket(type);
+          return;
+        }
+
+        await get().refreshBucket(type);
       },
 
       setActiveType: async (type) => {
@@ -82,11 +192,32 @@ export const useFileDataStore = create<FileDataState>()(
         }
         set({ activeType: type });
 
-        // 如果从未加载过数据，触发一次分页加载
         const bucket = get().buckets[type];
-        if (bucket.cursor === undefined) {
-          await get().fetchNextPage();
+        if (!bucket.initialized) {
+          const cached = readBucketCache(type);
+          if (cached) {
+            set((state) => ({
+              buckets: {
+                ...state.buckets,
+                [type]: {
+                  ...state.buckets[type],
+                  items: cached.items,
+                  cursor: cached.cursor,
+                  hasMore: cached.hasMore,
+                  initialized: true,
+                  loading: false,
+                  error: false,
+                },
+              },
+            }));
+            await get().refreshBucket(type);
+            return;
+          }
+          await get().fetchBucket(type);
+          return;
         }
+
+        await get().refreshBucket(type);
       },
 
       fetchNextPage: async () => {
@@ -103,15 +234,19 @@ export const useFileDataStore = create<FileDataState>()(
         set((state) => ({
           buckets: {
             ...state.buckets,
-            [type]: { ...bucket, loading: true, error: false },
+            [type]: { ...state.buckets[type], loading: true, error: false },
           },
         }));
 
         try {
           const { itemsPerPage } = useFileUIStore.getState();
+          const batchLimit = Math.min(
+            1000,
+            Math.max(itemsPerPage, KV_FETCH_BATCH_SIZE)
+          );
           const params: ListFilesRequest = {
             fileType: type,
-            limit: itemsPerPage.toString(),
+            limit: batchLimit.toString(),
           };
           if (bucket.cursor) params.cursor = bucket.cursor;
 
@@ -119,19 +254,24 @@ export const useFileDataStore = create<FileDataState>()(
 
           set((state) => {
             const prev = state.buckets[type];
+            const nextItems =
+              bucket.cursor !== undefined
+                ? mergeByName(prev.items, data.keys)
+                : keepRecentLocalItems(prev.items, data.keys);
+            const nextBucket: FileBucket = {
+              items: nextItems,
+              cursor: data.cursor,
+              hasMore: !data.list_complete,
+              loading: false,
+              refreshing: false,
+              initialized: true,
+              error: false,
+            };
+            writeBucketCache(type, nextBucket);
             return {
               buckets: {
                 ...state.buckets,
-                [type]: {
-                  items:
-                    bucket.cursor !== undefined
-                      ? mergeByName(prev.items, data.keys)
-                      : data.keys,
-                  cursor: data.cursor,
-                  hasMore: !data.list_complete,
-                  loading: false,
-                  error: false,
-                },
+                [type]: nextBucket,
               },
             };
           });
@@ -140,7 +280,74 @@ export const useFileDataStore = create<FileDataState>()(
           set((state) => ({
             buckets: {
               ...state.buckets,
-              [type]: { ...bucket, loading: false, error: true },
+              [type]: {
+                ...state.buckets[type],
+                loading: false,
+                refreshing: false,
+                initialized: true,
+                error: true,
+              },
+            },
+          }));
+        }
+      },
+
+      refreshBucket: async (type) => {
+        const bucket = get().buckets[type];
+        if (bucket.loading || bucket.refreshing) return;
+
+        set((state) => ({
+          buckets: {
+            ...state.buckets,
+            [type]: { ...state.buckets[type], refreshing: true },
+          },
+        }));
+
+        try {
+          const { itemsPerPage } = useFileUIStore.getState();
+          const batchLimit = Math.min(
+            1000,
+            Math.max(itemsPerPage, KV_FETCH_BATCH_SIZE)
+          );
+          const data = await getFileList({
+            fileType: type,
+            limit: batchLimit.toString(),
+          });
+
+          set((state) => {
+            const prev = state.buckets[type];
+            const nextItems = data.list_complete
+              ? keepRecentLocalItems(prev.items, data.keys)
+              : mergeByName(prev.items, data.keys);
+            const wasSinglePage = prev.items.length <= batchLimit;
+            const nextBucket: FileBucket = {
+              ...prev,
+              items: nextItems,
+              cursor:
+                data.list_complete || wasSinglePage ? data.cursor : prev.cursor,
+              hasMore: data.list_complete
+                ? false
+                : wasSinglePage
+                  ? !data.list_complete
+                  : prev.hasMore,
+              refreshing: false,
+              initialized: true,
+              error: false,
+            };
+            writeBucketCache(type, nextBucket);
+            return {
+              buckets: {
+                ...state.buckets,
+                [type]: nextBucket,
+              },
+            };
+          });
+        } catch (error) {
+          console.warn(`Failed to refresh bucket ${type}:`, error);
+          set((state) => ({
+            buckets: {
+              ...state.buckets,
+              [type]: { ...state.buckets[type], refreshing: false },
             },
           }));
         }
@@ -177,39 +384,55 @@ export const useFileDataStore = create<FileDataState>()(
             hasMore = !data.list_complete && Boolean(data.cursor);
           }
 
-          set((state) => ({
-            buckets: {
-              ...state.buckets,
-              [type]: {
-                items: accumulated,
-                cursor,
-                hasMore,
-                loading: false,
-                error: false,
+          set((state) => {
+            const nextBucket: FileBucket = {
+              items: accumulated,
+              cursor,
+              hasMore,
+              loading: false,
+              refreshing: false,
+              initialized: true,
+              error: false,
+            };
+            writeBucketCache(type, nextBucket);
+            return {
+              buckets: {
+                ...state.buckets,
+                [type]: nextBucket,
               },
-            },
-          }));
+            };
+          });
         } catch (error) {
           console.error(`Failed to fetch all remaining for ${type}:`, error);
           set((state) => ({
             buckets: {
               ...state.buckets,
-              [type]: { ...state.buckets[type], loading: false, error: true },
+              [type]: {
+                ...state.buckets[type],
+                loading: false,
+                refreshing: false,
+                initialized: true,
+                error: true,
+              },
             },
           }));
         }
       },
 
       addFileLocal: (file, fileType) => {
-        set((state) => ({
-          buckets: {
-            ...state.buckets,
-            [fileType]: {
-              ...state.buckets[fileType],
-              items: [...state.buckets[fileType].items, file],
+        set((state) => {
+          const nextBucket: FileBucket = {
+            ...state.buckets[fileType],
+            items: [...state.buckets[fileType].items, file],
+          };
+          writeBucketCache(fileType, nextBucket);
+          return {
+            buckets: {
+              ...state.buckets,
+              [fileType]: nextBucket,
             },
-          },
-        }));
+          };
+        });
       },
 
       moveToTrashLocal: async (file: FileItem) => {
@@ -243,12 +466,14 @@ export const useFileDataStore = create<FileDataState>()(
           // 1. 更新 buckets
           const newBuckets = Object.entries(state.buckets).reduce(
             (acc, [type, bucket]) => {
-              acc[type as FileType] = {
+              const nextBucket: FileBucket = {
                 ...bucket,
                 items: bucket.items.filter(
                   (item) => !names.includes(item.name)
                 ),
               };
+              writeBucketCache(type as FileType, nextBucket);
+              acc[type as FileType] = nextBucket;
               return acc;
             },
             {} as Record<FileType, FileBucket>
@@ -267,20 +492,25 @@ export const useFileDataStore = create<FileDataState>()(
           );
           useFileUIStore.setState({ selectedKeys: newSelectedKeys });
 
-          return { buckets: newBuckets };
+          return {
+            listVersion: state.listVersion + 1,
+            buckets: newBuckets,
+          };
         }),
 
       deleteFilesLocalByType: (names: string[], type: FileType) =>
         set((state) => {
           // 1. 更新指定类型的 bucket
+          const nextBucket: FileBucket = {
+            ...state.buckets[type],
+            items: state.buckets[type].items.filter(
+              (item) => !names.includes(item.name)
+            ),
+          };
+          writeBucketCache(type, nextBucket);
           const newBuckets = {
             ...state.buckets,
-            [type]: {
-              ...state.buckets[type],
-              items: state.buckets[type].items.filter(
-                (item) => !names.includes(item.name)
-              ),
-            },
+            [type]: nextBucket,
           };
 
           // 2. 同步清理该类型的 selection
@@ -292,19 +522,26 @@ export const useFileDataStore = create<FileDataState>()(
           };
           useFileUIStore.setState({ selectedKeys: newSelectedKeys });
 
-          return { buckets: newBuckets };
+          return {
+            listVersion: state.listVersion + 1,
+            buckets: newBuckets,
+          };
         }),
 
       updateFileMetadata: (name, metadata) =>
         set((state) => {
           const newBuckets = Object.entries(state.buckets).reduce(
             (acc, [type, bucket]) => {
-              acc[type as FileType] = {
+              const nextBucket: FileBucket = {
                 ...bucket,
                 items: bucket.items.map((item) =>
                   item.name === name ? { ...item, metadata } : item
                 ),
               };
+              if (bucket.items.some((item) => item.name === name)) {
+                writeBucketCache(type as FileType, nextBucket);
+              }
+              acc[type as FileType] = nextBucket;
               return acc;
             },
             {} as Record<FileType, FileBucket>
@@ -312,8 +549,10 @@ export const useFileDataStore = create<FileDataState>()(
           return { buckets: newBuckets };
         }),
 
-      resetBuckets: () =>
+      resetBuckets: () => {
+        clearBucketCache();
         set({
+          listVersion: 0,
           buckets: {
             [FileType.Image]: emptyBucket(),
             [FileType.Audio]: emptyBucket(),
@@ -321,7 +560,8 @@ export const useFileDataStore = create<FileDataState>()(
             [FileType.Document]: emptyBucket(),
             [FileType.Trash]: emptyBucket(),
           },
-        }),
+        });
+      },
     }),
     {
       name: storeKey.FileData,

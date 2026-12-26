@@ -4,7 +4,6 @@ import { useState, useEffect } from "react";
 import { Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { editMetadata, analyzeImage, getFileUrl } from "@/lib/api";
-import { API_URL } from "@/lib/api/config";
 import {
   FileItem,
   FileTag,
@@ -86,12 +85,7 @@ export function FileEditDialog({
   const handleAnalyzeImage = async () => {
     if (!file || isAnalyzing) return;
 
-    const rawThumb = file.metadata?.thumbUrl;
-    const imgUrl = rawThumb
-      ? /^https?:\/\//i.test(rawThumb)
-        ? rawThumb
-        : `${API_URL}${rawThumb}`
-      : getFileUrl(file.name);
+    const imgUrl = getFileUrl(file.name);
 
     setIsAnalyzing(true);
     try {

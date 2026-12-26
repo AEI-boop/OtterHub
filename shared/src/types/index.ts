@@ -12,7 +12,6 @@ export interface GeneralSettings {
   defaultUploadTags: FileTag[]; // 默认上传标签
   enableImageAnalysis: boolean; // 是否启用上传时自动 AI 图片分析
   stripExif?: boolean; // 上传图片时经 canvas 重编码剥离 EXIF（GPS/机型等元数据）
-  generateThumb?: boolean; // 上传图片时生成缩略图（与 stripExif 共用重编码管线）
   preserveOriginalImage?: boolean; // Telegram 上传图片时走 sendDocument 保留原图字节，不经平台压缩
   tgImportPrivate?: boolean; // 通过 Telegram Webhook 导入的文件默认标记为私有（Private）
 }

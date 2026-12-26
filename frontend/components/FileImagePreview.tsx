@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { PhotoView } from "react-photo-view";
 import { Image, ZoomIn, ZoomOut, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -15,6 +16,7 @@ interface FileImagePreviewProps {
   canPreview: boolean;
   iconClassName?: string;
   className?: string;
+  priority?: boolean;
 }
 
 export function PhotoToolbar({ rotate, onRotate, scale, onScale }: any) {
@@ -56,18 +58,33 @@ export function FileImagePreview({
   shouldBlur,
   canPreview,
   iconClassName = "h-16 w-16 text-blue-300",
+  priority = false,
 }: FileImagePreviewProps) {
-  const { forceLoadFiles, addForceLoadFile } = useFileUIStore();
-  const isLoaded = shouldLoad || forceLoadFiles.includes(fileKey);
+  const isForced = useFileUIStore((s) => s.forceLoadFiles.includes(fileKey));
+  const addForceLoadFile = useFileUIStore((s) => s.addForceLoadFile);
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const isLoaded = shouldLoad || isForced;
+
+  useEffect(() => {
+    if (isLoaded && imgRef.current?.complete) {
+      setLoaded(true);
+    }
+  }, [src, isLoaded]);
 
   const img = isLoaded ? (
     <img
+      ref={imgRef}
       src={src}
       alt={alt}
-      loading="lazy"
+      loading={priority ? "eager" : "lazy"}
+      fetchPriority={priority ? "high" : "auto"}
       decoding="async"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
       className={cn(
-        "w-full h-full object-cover transition-all duration-300",
+        "w-full h-full object-cover transition-opacity duration-200",
+        loaded ? "opacity-100" : "opacity-0",
         shouldBlur ? "blur-xl scale-110" : "blur-0 scale-100",
         !shouldBlur && canPreview && "cursor-zoom-in"
       )}

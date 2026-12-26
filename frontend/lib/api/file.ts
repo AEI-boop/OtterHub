@@ -108,16 +108,12 @@ export async function uploadFile(file: File, nsfw?: boolean): Promise<string> {
 export async function uploadFileWithProgress(
   file: File,
   options: SingleUploadPayload,
-  onProgress?: (p: UploadProgress) => void,
-  thumb?: Blob | null
+  onProgress?: (p: UploadProgress) => void
 ): Promise<string> {
   const form = new FormData();
   form.append("file", file);
   form.append("nsfw", options.nsfw ? "true" : "false");
   form.append("tags", JSON.stringify(options.tags ?? []));
-  if (thumb) {
-    form.append("thumb", thumb, "thumb.webp");
-  }
 
   const url = `${API_URL}/upload`;
   return xhrPostForm<string>(url, form, onProgress);

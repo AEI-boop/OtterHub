@@ -68,6 +68,8 @@ authRoutes.post(
 authRoutes.post("/logout", (c) => {
   const isSecure = c.req.url.startsWith("https");
   c.header("Set-Cookie", buildAuthCookie("", isSecure, 0));
+  // 登出时通知浏览器清空私有缓存，防止共享设备残留已认证文件
+  c.header("Clear-Site-Data", '"cache"');
   return ok(c, null, "Logout successful", 200);
 });
 

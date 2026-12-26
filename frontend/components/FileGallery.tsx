@@ -5,8 +5,8 @@ import {
   useFilteredFiles,
   useFileDataStore,
   useFileQueryStore,
+  useFileUIStore,
 } from "@/stores/file";
-import { useFileUIStore } from "@/stores/file";
 import { FileCard } from "@/components/file-card";
 import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { SortTypeDropdown } from "@/components/SortTypeDropdown";
@@ -18,21 +18,23 @@ import { Button } from "@/components/ui/button";
 import { MasonryGrid } from "./masonry/MasonryGrid";
 import { PhotoProvider } from "react-photo-view";
 import { PhotoToolbar } from "./FileImagePreview";
-import { useEffect } from "react";
+import { useCallback, useEffect, useMemo, useRef, useTransition } from "react";
 
 function FileViewRenderer({
   viewMode,
   files,
+  masonryResetKey,
 }: {
   viewMode: ViewMode;
   files: any[];
+  masonryResetKey: string;
 }) {
   if (viewMode === ViewMode.Grid) {
     return (
-      // 100%缩放时每行5个文件
+      // 100%缩放时每行5个文件；首屏前 6 张提高加载优先级
       <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(320px,1fr))]">
-        {files.map((file) => (
-          <FileCard key={file.name} file={file} />
+        {files.map((file, index) => (
+          <FileCard key={file.name} file={file} priority={index < 6} />
         ))}
       </div>
     );
@@ -41,7 +43,7 @@ function FileViewRenderer({
   if (viewMode === ViewMode.Masonry) {
     return (
       <div className="w-full min-w-0">
-        <MasonryGrid files={files} />
+        <MasonryGrid files={files} resetKey={masonryResetKey} />
       </div>
     );
   }
@@ -57,18 +59,28 @@ function FileViewRenderer({
 }
 
 export function FileGallery() {
-  const {
-    viewMode,
-    itemsPerPage,
-    setItemsPerPage,
-    currentPage,
-    setCurrentPage,
-  } = useFileUIStore();
-  const { fetchNextPage, fetchAllRemaining } = useFileDataStore();
-  const { searchQuery, filterLiked, filterTags, filterDateRange } =
-    useFileQueryStore();
+  const viewMode = useFileUIStore((s) => s.viewMode);
+  const itemsPerPage = useFileUIStore((s) => s.itemsPerPage);
+  const setItemsPerPage = useFileUIStore((s) => s.setItemsPerPage);
+  const currentPage = useFileUIStore((s) => s.currentPage);
+  const setCurrentPage = useFileUIStore((s) => s.setCurrentPage);
+
+  const activeType = useFileDataStore((s) => s.activeType);
+  const listVersion = useFileDataStore((s) => s.listVersion);
+  const fetchNextPage = useFileDataStore((s) => s.fetchNextPage);
+  const fetchAllRemaining = useFileDataStore((s) => s.fetchAllRemaining);
+
+  const searchQuery = useFileQueryStore((s) => s.searchQuery);
+  const filterLiked = useFileQueryStore((s) => s.filterLiked);
+  const filterTags = useFileQueryStore((s) => s.filterTags);
+  const filterDateRange = useFileQueryStore((s) => s.filterDateRange);
+  const sortType = useFileQueryStore((s) => s.sortType);
+  const sortOrder = useFileQueryStore((s) => s.sortOrder);
+
   const files = useFilteredFiles();
   const bucket = useActiveBucket();
+  const [, startTransition] = useTransition();
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const hasActiveFilter = Boolean(
     searchQuery.trim() ||
@@ -83,13 +95,75 @@ export function FileGallery() {
     setCurrentPage(0);
   }, [searchQuery, filterLiked, filterTags, filterDateRange, setCurrentPage]);
 
-  const handlePageChange = (selectedItem: { selected: number }) => {
-    setCurrentPage(selectedItem.selected);
-  };
+  const handlePageChange = useCallback(
+    (selectedItem: { selected: number }) => {
+      startTransition(() => {
+        setCurrentPage(selectedItem.selected);
+      });
+    },
+    [setCurrentPage]
+  );
 
-  const handleItemsPerPageChange = (size: number) => {
-    setItemsPerPage(size);
-  };
+  const handleItemsPerPageChange = useCallback(
+    (size: number) => {
+      startTransition(() => {
+        setItemsPerPage(size);
+      });
+    },
+    [setItemsPerPage]
+  );
+
+  const handleLoadMore = useCallback(() => {
+    startTransition(() => {
+      void fetchNextPage();
+    });
+  }, [fetchNextPage]);
+
+  // 瀑布流滚动接近底部时自动预加载下一页，避免手动点击卡顿
+  useEffect(() => {
+    if (
+      viewMode !== ViewMode.Masonry ||
+      !bucket.hasMore ||
+      bucket.error ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const node = sentinelRef.current;
+    if (!node) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          startTransition(() => {
+            void fetchNextPage();
+          });
+        }
+      },
+      { rootMargin: "600px" }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [viewMode, bucket.hasMore, bucket.error, fetchNextPage, files.length]);
+
+  const masonryResetKey = useMemo(
+    () =>
+      `${activeType}|${listVersion}|${sortType}|${sortOrder}|${searchQuery}|${filterLiked}|${filterTags.join(",")}|${filterDateRange.start ?? ""}|${filterDateRange.end ?? ""}|${files[0]?.name ?? "empty"}`,
+    [
+      activeType,
+      listVersion,
+      sortType,
+      sortOrder,
+      searchQuery,
+      filterLiked,
+      filterTags,
+      filterDateRange.start,
+      filterDateRange.end,
+      files,
+    ]
+  );
 
   const offset = currentPage * itemsPerPage;
   const currentFiles =
@@ -111,9 +185,15 @@ export function FileGallery() {
                 : `已加载 ${files.length} 个文件（还有更多）`
               : `${files.length} 个文件`}
           </span>
+          {bucket.refreshing && (
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin text-foreground/40"
+              aria-label="后台同步中"
+            />
+          )}
           {bucket.hasMore && (
             <Button
-              onClick={fetchNextPage}
+              onClick={handleLoadMore}
               disabled={bucket.loading}
               variant="ghost"
               size="sm"
@@ -168,7 +248,11 @@ export function FileGallery() {
         </div>
       )}
 
-      <FileViewRenderer viewMode={viewMode} files={currentFiles} />
+      <FileViewRenderer
+        viewMode={viewMode}
+        files={currentFiles}
+        masonryResetKey={masonryResetKey}
+      />
 
       {viewMode !== ViewMode.Masonry && (
         <Pagination
@@ -179,19 +263,38 @@ export function FileGallery() {
           loading={bucket.loading}
           error={bucket.error}
           onPageChange={handlePageChange}
-          onLoadMore={fetchNextPage}
+          onLoadMore={handleLoadMore}
           onItemsPerPageChange={handleItemsPerPageChange}
         />
       )}
 
       {viewMode === ViewMode.Masonry && bucket.hasMore && (
-        <div className="flex justify-center py-8">
+        <div ref={sentinelRef} className="flex justify-center py-8">
           <button
-            onClick={fetchNextPage}
+            onClick={handleLoadMore}
             disabled={bucket.loading}
-            className="px-6 py-2 bg-primary/20 text-primary rounded-lg hover:bg-primary/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            title={
+              bucket.loading
+                ? "加载中"
+                : bucket.error
+                  ? "加载失败，点击重试"
+                  : "加载更多"
+            }
+            className="px-6 py-2 bg-primary/20 text-primary rounded-lg hover:bg-primary/30 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2 text-sm"
           >
-            <ChevronDown className="h-4 w-4" />
+            {bucket.loading ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                加载中...
+              </>
+            ) : bucket.error ? (
+              <>
+                <CircleAlert className="h-4 w-4" />
+                加载失败，点击重试
+              </>
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
           </button>
         </div>
       )}

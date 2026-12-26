@@ -526,22 +526,7 @@ export function GeneralTab({
             </SettingItem>
             {store.preserveOriginalImage && (
               <HintBox icon={Sparkles} variant="info">
-                原图字节完整保留；建议同时开启「生成缩略图」以保持图库浏览流畅。
-              </HintBox>
-            )}
-
-            <SettingItem
-              title="生成缩略图"
-              desc="上传时生成 320px WebP 缩略图，图库加载更快"
-            >
-              <Switch
-                checked={store.generateThumb}
-                onCheckedChange={store.setGenerateThumb}
-              />
-            </SettingItem>
-            {store.generateThumb && !store.stripExif && (
-              <HintBox icon={Sparkles} variant="info">
-                仅生成缩略图不影响原图：图床存储的仍是原始文件。
+                原图字节完整保留；可配合「省流模式」控制大图自动加载。
               </HintBox>
             )}
 

@@ -1,7 +1,12 @@
 import { Hono } from "hono";
 import { getTgFilePath, buildTgFileUrl } from "@utils/db-adapter/tg-tools";
+import {
+  getFromCache,
+  getTextFromCache,
+  putTextToCache,
+  putToCache,
+} from "@utils/cache";
 import { getAuthorizedFileAccess, isRequestAuthorized } from "./access";
-import { loadThumb } from "@utils/thumb-store";
 import type { Env } from "../../types/hono";
 import { fail } from "@utils/response";
 
@@ -18,6 +23,7 @@ function extractRegisteredThumbId(thumbUrl: string | undefined): string | null {
   }
 }
 
+// 仅保留 Telegram 视频封面图代理路由（含 IDOR 校验与 Cache API 加速）
 thumbRoutes.get("/:key/thumb", async (c) => {
   const thumbFileId = c.req.param("key");
   const botToken = c.env.TG_BOT_TOKEN;
@@ -55,64 +61,69 @@ thumbRoutes.get("/:key/thumb", async (c) => {
   }
 
   try {
-    const filePath = await getTgFilePath(thumbFileId, botToken);
+    if (!isPrivate) {
+      const cached = await getFromCache(c.req.raw);
+      if (cached) return cached;
+    }
+
+    let filePath = await getTextFromCache("tgpath", thumbFileId).catch(
+      () => null
+    );
+    if (!filePath) {
+      filePath = await getTgFilePath(thumbFileId, botToken);
+      if (filePath) {
+        c.executionCtx.waitUntil(
+          putTextToCache("tgpath", thumbFileId, filePath, 3300).catch(
+            () => undefined
+          )
+        );
+      }
+    }
     if (!filePath) {
       return fail(c, "Thumbnail not found", 404);
     }
 
     const thumbUrl = buildTgFileUrl(botToken, filePath);
-    const response = await fetch(thumbUrl);
+    let response = await fetch(thumbUrl);
+
+    // Telegram file_path 1 小时过期，遇 401/404 强制刷新一次
+    if (response.status === 401 || response.status === 404) {
+      filePath = await getTgFilePath(thumbFileId, botToken);
+      if (!filePath) {
+        return fail(c, "Thumbnail not found", 404);
+      }
+      c.executionCtx.waitUntil(
+        putTextToCache("tgpath", thumbFileId, filePath, 3300).catch(
+          () => undefined
+        )
+      );
+      response = await fetch(buildTgFileUrl(botToken, filePath));
+    }
 
     if (!response.ok) {
       return fail(c, "Failed to fetch thumbnail", 502);
     }
 
-    c.header(
+    const headers = new Headers();
+    headers.set(
       "Content-Type",
       response.headers.get("Content-Type") || "image/jpeg"
     );
+    headers.set("X-Content-Type-Options", "nosniff");
     if (isPrivate) {
-      c.header("Cache-Control", "private, no-store, max-age=0");
-      c.header("Vary", "Cookie, Authorization");
+      headers.set("Cache-Control", "private, no-cache, must-revalidate");
+      headers.set("Vary", "Cookie, Authorization");
     } else {
-      c.header("Cache-Control", "public, max-age=86400");
+      headers.set("Cache-Control", "public, max-age=86400");
     }
 
-    return response.body ? c.body(response.body) : c.body(null);
+    const out = new Response(response.body, { status: 200, headers });
+    if (!isPrivate) {
+      c.executionCtx.waitUntil(putToCache(c.req.raw, out.clone(), "thumb"));
+    }
+    return out;
   } catch (error: any) {
     console.error("Fetch thumbnail error:", error);
     return fail(c, error.message);
   }
-});
-
-// F2：服务前端 canvas 生成的缩略图（thumb-store：R2 或 KV 回退）。
-// 与主文件同生命周期；访问控制复用 getAuthorizedFileAccess
-// （私有文件的缩略图同样需要登录态）。
-thumbRoutes.get("/:key/thumb2", async (c) => {
-  const key = c.req.param("key");
-
-  const access = await getAuthorizedFileAccess(c.env, c.req.raw, key);
-  if (access instanceof Response) {
-    return access;
-  }
-
-  const thumb = await loadThumb(c.env, key);
-  if (!thumb) {
-    return fail(c, "Thumbnail not found", 404);
-  }
-
-  const headers: Record<string, string> = {
-    "Content-Type": thumb.contentType,
-    "Cache-Control": access.isPrivate
-      ? "private, no-store, max-age=0"
-      : "public, max-age=86400",
-  };
-  if (access.isPrivate) {
-    headers.Vary = "Cookie, Authorization";
-  }
-
-  return new Response(thumb.body, {
-    status: 200,
-    headers,
-  });
 });

@@ -1,4 +1,4 @@
-import { DBAdapter } from ".";
+import { DBAdapter, PrefetchedFileItem } from ".";
 import { Chunk, chunkPrefix, FileMetadata, trashPrefix } from "@shared/types";
 import {
   extractKeyFromTrash,
@@ -42,7 +42,11 @@ export abstract class BaseAdapter implements DBAdapter {
     mimeType?: string
   ): Promise<{ key: string }>;
 
-  abstract get(key: string, req?: Request): Promise<Response>;
+  abstract get(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response>;
 
   abstract delete(key: string): Promise<{ isDeleted: boolean }>;
 

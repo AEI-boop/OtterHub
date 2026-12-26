@@ -59,7 +59,7 @@ function nameClipboardFile(file: File, index: number): File {
 
 export function FileUploadZone() {
   const addFileLocal = useFileDataStore((s) => s.addFileLocal);
-  const { nsfwDetection, defaultUploadTags, stripExif, generateThumb } =
+  const { nsfwDetection, defaultUploadTags, stripExif } =
     useGeneralSettingsStore();
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<Record<string, number>>(
@@ -108,11 +108,10 @@ export function FileUploadZone() {
         setUploadProgress({ ...uploadProgressMap });
 
         try {
-          // F2：开关开启时，上传前重编码（剥 EXIF）并生成缩略图
-          const { file: processedFile, thumb } = await processImageForUpload(
-            file,
-            { stripExif, generateThumb }
-          );
+          // 开启 stripExif 时上传前重编码剥离 EXIF
+          const { file: processedFile } = await processImageForUpload(file, {
+            stripExif,
+          });
 
           let isUnsafe = false;
           if (nsfwDetection) {
@@ -126,8 +125,7 @@ export function FileUploadZone() {
             (p) => {
               uploadProgressMap[tmpKey] = p.percent;
               setUploadProgress({ ...uploadProgressMap });
-            },
-            thumb
+            }
           );
 
           uploadProgressMap[tmpKey] = 100;
@@ -146,7 +144,6 @@ export function FileUploadZone() {
                   ...(isUnsafe ? [FileTag.NSFW] : []),
                 ])
               ),
-              ...(thumb ? { thumbUrl: `/file/${key}/thumb2` } : {}),
             },
           };
 
@@ -338,7 +335,7 @@ export function FileUploadZone() {
         });
       }
     },
-    [addFileLocal, nsfwDetection, defaultUploadTags, stripExif, generateThumb]
+    [addFileLocal, nsfwDetection, defaultUploadTags, stripExif]
   );
 
   const handleFiles = async (files: FileList | File[]) => {

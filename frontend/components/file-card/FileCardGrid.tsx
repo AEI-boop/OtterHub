@@ -1,24 +1,42 @@
+import dynamic from "next/dynamic";
 import { Check, Loader2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FileTagBadge } from "@/components/FileTagBadge";
-import { FileDetailDialog } from "@/components/file-card/FileDetailDialog";
 import { FileActions } from "./FileActions";
 import { FileContent, ICON_DISPLAY_SIZE } from "./FileContent";
 import { FileItem } from "@shared/types";
 import { cn, formatFileSize, formatDate } from "@/lib/utils";
 import { useFileCardActions } from "./hooks";
 import { NsfwSign } from "./NsfwSign";
-import { FileEditDialog } from "./FileEditDialog";
-import { ShareDialog } from "../file/share-dialog";
 import { useGeneralSettingsStore } from "@/stores/general-store";
 
+const FileDetailDialog = dynamic(
+  () =>
+    import("@/components/file-card/FileDetailDialog").then(
+      (m) => m.FileDetailDialog
+    ),
+  { ssr: false }
+);
+const FileEditDialog = dynamic(
+  () => import("./FileEditDialog").then((m) => m.FileEditDialog),
+  { ssr: false }
+);
+const ShareDialog = dynamic(
+  () => import("../file/share-dialog").then((m) => m.ShareDialog),
+  { ssr: false }
+);
 
 interface FileCardGridProps {
   file: FileItem;
   actions: ReturnType<typeof useFileCardActions>;
+  priority?: boolean;
 }
 
-export function FileCardGrid({ file, actions }: FileCardGridProps) {
+export function FileCardGrid({
+  file,
+  actions,
+  priority = false,
+}: FileCardGridProps) {
   const {
     isSelected,
     fileType,
@@ -40,17 +58,18 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
     handleResumeUpload,
   } = actions;
 
-  const { safeMode, imageLoadMode } = useGeneralSettingsStore();
+  const safeMode = useGeneralSettingsStore((s) => s.safeMode);
+  const imageLoadMode = useGeneralSettingsStore((s) => s.imageLoadMode);
   const tags = file.metadata?.tags ?? [];
 
   return (
     <>
       <div
         className={cn(
-          "group relative aspect-square rounded-xl overflow-hidden backdrop-blur-xl border transition-all cursor-pointer",
+          "group relative aspect-square rounded-xl overflow-hidden border transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:320px_320px]",
           isSelected
-            ? "bg-primary/20 border-primary/50 ring-2 ring-primary/50"
-            : "bg-glass-bg border-glass-border hover:border-primary/50",
+            ? "bg-primary/20 border-primary/50 ring-2 ring-inset ring-primary/50"
+            : "bg-glass-bg border-glass-border hover:border-primary/50"
         )}
       >
         {/* Checkbox */}
@@ -60,7 +79,7 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
               "w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all backdrop-blur-sm",
               isSelected
                 ? "bg-primary border-primary"
-                : "bg-secondary/50 border-glass-border opacity-100 md:opacity-0 md:group-hover:opacity-100",
+                : "bg-secondary/50 border-glass-border opacity-100 md:opacity-0 md:group-hover:opacity-100"
             )}
             onClick={handleSelect}
           >
@@ -96,6 +115,7 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
               imageLoadMode={imageLoadMode}
               thumbUrl={file.metadata?.thumbUrl || ""}
               className={ICON_DISPLAY_SIZE}
+              priority={priority}
             />
             {blur && <NsfwSign />}
           </div>
@@ -104,7 +124,13 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
         {/* File Info Overlay */}
         <div className="absolute bottom-0 left-0 right-0 p-3 bg-linear-to-t from-black/80 via-black/60 to-transparent">
           <div className="flex items-center gap-2 mb-1">
-            <p className={cn("text-sm font-medium text-white truncate transition-all duration-300", blur && "blur-xs select-none opacity-80")} title={file.metadata?.fileName}>
+            <p
+              className={cn(
+                "text-sm font-medium text-white truncate transition-all duration-300",
+                blur && "blur-xs select-none opacity-80"
+              )}
+              title={file.metadata?.fileName}
+            >
               {file.metadata?.fileName || file.name}
             </p>
             <div className="flex gap-1 shrink-0">
@@ -115,9 +141,13 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
           </div>
           <div className="flex items-center justify-between">
             <p className="flex items-center gap-2 text-xs text-white/50 min-w-0">
-              <span className="shrink-0">{formatFileSize(file.metadata?.fileSize || 0)}</span>
+              <span className="shrink-0">
+                {formatFileSize(file.metadata?.fileSize || 0)}
+              </span>
               <span>•</span>
-              <span className="shrink-0 truncate">{formatDate(file.metadata?.uploadedAt || 0)}</span>
+              <span className="shrink-0 truncate">
+                {formatDate(file.metadata?.uploadedAt || 0)}
+              </span>
             </p>
             {isIncompleteUpload && (
               <Button
@@ -144,23 +174,29 @@ export function FileCardGrid({ file, actions }: FileCardGridProps) {
           </div>
         </div>
       </div>
-      <FileDetailDialog
-        file={file}
-        open={showDetail}
-        onOpenChange={setShowDetail}
-      />
-      <FileEditDialog
-        file={file}
-        open={showEdit}
-        onOpenChange={setShowEdit}
-        onSuccess={handleEditSuccess}
-      />
-      <ShareDialog
-        open={actions.showShare}
-        onOpenChange={actions.setShowShare}
-        fileKey={file.name}
-        fileName={file.metadata?.fileName}
-      />
+      {showDetail && (
+        <FileDetailDialog
+          file={file}
+          open={showDetail}
+          onOpenChange={setShowDetail}
+        />
+      )}
+      {showEdit && (
+        <FileEditDialog
+          file={file}
+          open={showEdit}
+          onOpenChange={setShowEdit}
+          onSuccess={handleEditSuccess}
+        />
+      )}
+      {actions.showShare && (
+        <ShareDialog
+          open={actions.showShare}
+          onOpenChange={actions.setShowShare}
+          fileKey={file.name}
+          fileName={file.metadata?.fileName}
+        />
+      )}
     </>
   );
 }

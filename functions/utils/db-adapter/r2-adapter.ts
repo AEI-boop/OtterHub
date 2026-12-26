@@ -1,4 +1,5 @@
 import { BaseAdapter } from "./base-adapter";
+import type { PrefetchedFileItem } from ".";
 import { encodeContentDisposition } from "../common";
 import {
   getUniqueFileId,
@@ -108,15 +109,23 @@ export class R2Adapter extends BaseAdapter {
     return chunkId;
   }
 
-  async get(key: string, req?: Request): Promise<Response> {
-    const { fileId, isChunk } = getFileIdFromKey(key);
+  async get(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response> {
+    const { isChunk } = getFileIdFromKey(key);
     if (isChunk) {
-      return await this.getMergedFile(key, req);
+      return await this.getMergedFile(key, req, prefetched);
     }
-    return await this.getSingleFile(key, req);
+    return await this.getSingleFile(key, req, prefetched);
   }
 
-  private async getSingleFile(key: string, req?: Request): Promise<Response> {
+  private async getSingleFile(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response> {
     try {
       const r2Key = extractKeyFromTrash(key);
       const object = await this.env[this.bucketName].get(r2Key);
@@ -168,9 +177,10 @@ export class R2Adapter extends BaseAdapter {
       }
 
       headers.set("Content-Length", String(size));
-      // 获取元数据以获取原始文件名
-      const item = await this.getFileMetadataWithValue(key); //  这里如果是trash, 则用trash的key，如果非trash，即用原Key
+      // 优先复用调用方已读取的元数据以获取原始文件名
+      const item = prefetched ?? (await this.getFileMetadataWithValue(key)); //  这里如果是trash, 则用trash的key，如果非trash，即用原Key
       if (!item) {
+        void object.body?.cancel().catch(() => undefined);
         return failResponse("Metadata not found", 404);
       }
       const { metadata } = item;
@@ -187,9 +197,13 @@ export class R2Adapter extends BaseAdapter {
     }
   }
 
-  private async getMergedFile(key: string, req?: Request): Promise<Response> {
+  private async getMergedFile(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response> {
     try {
-      const item = await this.getFileMetadataWithValue(key);
+      const item = prefetched ?? (await this.getFileMetadataWithValue(key));
       if (!item) {
         return failResponse("File not found", 404);
       }

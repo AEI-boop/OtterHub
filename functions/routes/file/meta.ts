@@ -10,6 +10,7 @@ import {
 import { authMiddleware } from "../../middleware/auth";
 import type { Env } from "../../types/hono";
 import { fail, ok } from "@utils/response";
+import { deleteFileCache } from "@utils/cache";
 import {
   getMetadataByteSize,
   KV_METADATA_MAX_BYTES,
@@ -54,6 +55,8 @@ metaRoutes.patch(
       }
 
       await kv.put(key, value, { metadata });
+      // 元数据变更（重命名 / 切换私有）时立即淘汰边缘缓存
+      await deleteFileCache(new URL(c.req.url).origin, key);
 
       return ok(c, metadata);
     } catch (e: any) {

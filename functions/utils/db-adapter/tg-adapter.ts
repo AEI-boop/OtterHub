@@ -1,4 +1,5 @@
 import { BaseAdapter } from "./base-adapter";
+import type { PrefetchedFileItem } from ".";
 import { getTextFromCache, putTextToCache } from "@utils/cache";
 import { failResponse } from "@utils/response";
 import { encodeContentDisposition } from "../common";
@@ -62,14 +63,13 @@ export class TGAdapter extends BaseAdapter {
     const filePath = await getTgFilePath(fileId, this.env.TG_BOT_TOKEN);
     if (!filePath) return null;
 
-    try {
-      await putTextToCache("tgpath", fileId, filePath, 3300);
-    } catch (error) {
+    // 异步回写缓存，不阻塞当前文件首字节响应
+    void putTextToCache("tgpath", fileId, filePath, 3300).catch((error) => {
       console.warn(
         `[TGAdapter] Cache write failed for fileId: ${fileId}`,
         error
       );
-    }
+    });
 
     return filePath;
   }
@@ -157,10 +157,7 @@ export class TGAdapter extends BaseAdapter {
     const key = buildKeyId(fileType, tgFileId, ext);
     const fileKeyQuery = `?fileKey=${encodeURIComponent(key)}`;
 
-    // 图片和视频都尽量复用 Telegram 返回的小图能力，附带 fileKey 供缩略图路由校验主文件权限
-    if (fileType === FileType.Image && imageVariantIds.previewFileId) {
-      metadata.thumbUrl = `/file/${imageVariantIds.previewFileId}/thumb${fileKeyQuery}`;
-    }
+    // 仅保留视频封面图能力（图片直接显示原图并由省流模式控制加载）
     if (fileType === FileType.Video) {
       const thumbFileId = getVideoThumbId(result.data);
       if (thumbFileId) {
@@ -290,11 +287,15 @@ export class TGAdapter extends BaseAdapter {
     }
   }
 
-  async get(key: string, req?: Request): Promise<Response> {
-    const { fileId, isChunk } = getFileIdFromKey(key);
+  async get(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response> {
+    const { isChunk } = getFileIdFromKey(key);
     const kv = this.env[this.kvName];
-    // 优先获取 Metadata 判断文件类型
-    const { value, metadata } = await kv.getWithMetadata(key);
+    // 优先复用调用方已读取的 Metadata/Value，减少一次 KV 往返
+    const { value, metadata } = prefetched ?? (await kv.getWithMetadata(key));
 
     if (!metadata) {
       return failResponse(`Metadata not found for key: ${key}`, 404);

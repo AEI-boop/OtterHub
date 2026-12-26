@@ -513,60 +513,6 @@ describe("API Endpoints", function () {
       }
     });
 
-    it("F2: upload with thumb -> thumb2 serves it -> delete cleans up", async function () {
-      this.timeout(15000);
-      // wrangler dev 无 R2 绑定时 thumb-store 走 KV 路径
-      // （与 TG 适配器线上部署一致）
-      const tinyThumb = new Blob(
-        [new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00])],
-        { type: "image/webp" }
-      );
-
-      const form = new NativeFormData();
-      form.append(
-        "file",
-        new Blob(
-          [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
-          {
-            type: "image/png",
-          }
-        ),
-        "thumb-e2e-test.png"
-      );
-      form.append("nsfw", "false");
-      form.append("tags", "[]");
-      form.append("thumb", tinyThumb, "thumb.webp");
-
-      const upRes = await fetch(`${API_URL}/upload`, {
-        method: "POST",
-        body: form,
-        headers: { Authorization: `Bearer ${API_TOKEN}` },
-      });
-      assert.equal(upRes.status, 200);
-      const upBody = await upRes.json();
-      assert.ok(upBody.success, `upload failed: ${JSON.stringify(upBody)}`);
-      const fileKey = upBody.data;
-
-      // thumb2 应当取回缩略图字节
-      const thumbRes = await fetch(`${API_URL}/file/${fileKey}/thumb2`);
-      assert.equal(thumbRes.status, 200);
-      assert.ok(
-        (thumbRes.headers.get("content-type") || "").startsWith("image/"),
-        `unexpected thumb content-type: ${thumbRes.headers.get("content-type")}`
-      );
-      const thumbBytes = await thumbRes.arrayBuffer();
-      assert.ok(thumbBytes.byteLength > 0);
-
-      // 删除后缩略图同步清理
-      const delRes = await fetch(`${API_URL}/file/${fileKey}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${API_TOKEN}` },
-      });
-      assert.equal(delRes.status, 200);
-      const thumbGone = await fetch(`${API_URL}/file/${fileKey}/thumb2`);
-      assert.equal(thumbGone.status, 404);
-    });
-
     it("F1: password-protected share gates raw/meta/download-all", async function () {
       this.timeout(15000);
       // 先上传一个文件作为分享对象
@@ -818,60 +764,11 @@ describe("API Endpoints", function () {
       assert.equal(delRes.status, 200);
     });
 
-    it("Privacy: private thumb2 enforces auth + no-store cache, anonymous /thumb rejected", async function () {
-      this.timeout(15000);
-      const tinyPng = Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-        "base64"
-      );
-      const form = new NativeFormData();
-      form.append(
-        "file",
-        new Blob([tinyPng], { type: "image/png" }),
-        "private-thumb-test.png"
-      );
-      form.append("nsfw", "false");
-      form.append("tags", JSON.stringify(["private"]));
-      form.append(
-        "thumb",
-        new Blob([tinyPng], { type: "image/png" }),
-        "thumb.webp"
-      );
-
-      const upRes = await fetch(`${API_URL}/upload`, {
-        method: "POST",
-        body: form,
-        headers: { Authorization: `Bearer ${API_TOKEN}` },
-      });
-      assert.equal(upRes.status, 200);
-      const fileKey = (await upRes.json()).data;
-
-      // 匿名访问私有缩略图 → 401
-      const anonThumb2 = await fetch(`${API_URL}/file/${fileKey}/thumb2`);
-      assert.equal(anonThumb2.status, 401);
-
-      // 鉴权访问私有缩略图 → 200 + private no-store 缓存头
-      const authThumb2 = await fetch(`${API_URL}/file/${fileKey}/thumb2`, {
-        headers: { Authorization: `Bearer ${API_TOKEN}` },
-      });
-      assert.equal(authThumb2.status, 200);
-      const cc = authThumb2.headers.get("cache-control") || "";
-      assert.ok(
-        cc.includes("private") && cc.includes("no-store"),
-        `unexpected cache-control: ${cc}`
-      );
-
-      // 匿名访问无 fileKey 的旧式 /thumb 路由 → 401
+    it("Privacy: anonymous /thumb without fileKey is rejected", async function () {
       const anonLegacyThumb = await fetch(
         `${API_URL}/file/some-tg-thumb-id/thumb`
       );
       assert.equal(anonLegacyThumb.status, 401);
-
-      // 清理
-      await fetch(`${API_URL}/file/${fileKey}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${API_TOKEN}` },
-      });
     });
 
     it("KV guard: PATCH /:key/meta rejects UTF-8 metadata exceeding 1024 bytes with 400", async function () {
@@ -1449,6 +1346,147 @@ describe("API Endpoints", function () {
         assert.equal(afterItem, undefined);
       } finally {
         await fetch(`${API_URL}/file/${fileKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
+    });
+  });
+
+  describe("HEAD /file/:key fast path", function () {
+    it("returns public file metadata headers without body and enforces auth on private files", async function () {
+      this.timeout(15000);
+      const upload = async (name, content, tags) => {
+        const form = new NativeFormData();
+        form.append("file", new Blob([content], { type: "text/plain" }), name);
+        form.append("nsfw", "false");
+        form.append("tags", JSON.stringify(tags));
+        const res = await fetch(`${API_URL}/upload`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+          body: form,
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()).data;
+      };
+
+      const pubContent = "hello-head-public";
+      const pubKey = await upload("head-pub.txt", pubContent, []);
+      const privKey = await upload("head-priv.txt", "secret-head", ["private"]);
+
+      try {
+        const pubHead = await fetch(`${API_URL}/file/${pubKey}`, {
+          method: "HEAD",
+        });
+        assert.equal(pubHead.status, 200);
+        assert.equal(await pubHead.text(), "");
+        assert.equal(
+          pubHead.headers.get("content-length"),
+          String(Buffer.byteLength(pubContent))
+        );
+        assert.equal(pubHead.headers.get("accept-ranges"), "bytes");
+        assert.equal(pubHead.headers.get("x-content-type-options"), "nosniff");
+        assert.ok(
+          (pubHead.headers.get("cache-control") || "").includes("max-age=86400")
+        );
+
+        const privHeadAnon = await fetch(`${API_URL}/file/${privKey}`, {
+          method: "HEAD",
+        });
+        assert.equal(privHeadAnon.status, 401);
+
+        const privHeadAuth = await fetch(`${API_URL}/file/${privKey}`, {
+          method: "HEAD",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        assert.equal(privHeadAuth.status, 200);
+        assert.equal(await privHeadAuth.text(), "");
+        assert.ok(privHeadAuth.headers.get("etag"));
+        const privCc = privHeadAuth.headers.get("cache-control") || "";
+        assert.ok(
+          privCc.includes("private") && privCc.includes("no-cache"),
+          `unexpected private cache-control: ${privCc}`
+        );
+      } finally {
+        await fetch(`${API_URL}/file/${pubKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        await fetch(`${API_URL}/file/${privKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+      }
+    });
+
+    it("supports ETag 304 revalidation (still fail-closed for private) and Clear-Site-Data on logout", async function () {
+      this.timeout(15000);
+      const upload = async (name, content, tags) => {
+        const form = new NativeFormData();
+        form.append("file", new Blob([content], { type: "text/plain" }), name);
+        form.append("nsfw", "false");
+        form.append("tags", JSON.stringify(tags));
+        const res = await fetch(`${API_URL}/upload`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+          body: form,
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()).data;
+      };
+
+      const pubKey = await upload("etag-pub.txt", "etag-public-body", []);
+      const privKey = await upload("etag-priv.txt", "etag-private-body", [
+        "private",
+      ]);
+
+      try {
+        const pubGet = await fetch(`${API_URL}/file/${pubKey}`);
+        assert.equal(pubGet.status, 200);
+        const pubEtag = pubGet.headers.get("etag");
+        assert.ok(pubEtag);
+        assert.equal(await pubGet.text(), "etag-public-body");
+
+        const pub304 = await fetch(`${API_URL}/file/${pubKey}`, {
+          headers: { "If-None-Match": pubEtag },
+        });
+        assert.equal(pub304.status, 304);
+        assert.equal(await pub304.text(), "");
+
+        const privGet = await fetch(`${API_URL}/file/${privKey}`, {
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        assert.equal(privGet.status, 200);
+        const privEtag = privGet.headers.get("etag");
+        assert.ok(privEtag);
+        assert.equal(await privGet.text(), "etag-private-body");
+
+        // 未登录即使携带正确 ETag 也必须返回 401
+        const privAnon304 = await fetch(`${API_URL}/file/${privKey}`, {
+          headers: { "If-None-Match": privEtag },
+        });
+        assert.equal(privAnon304.status, 401);
+
+        const priv304 = await fetch(`${API_URL}/file/${privKey}`, {
+          headers: {
+            Authorization: `Bearer ${API_TOKEN}`,
+            "If-None-Match": privEtag,
+          },
+        });
+        assert.equal(priv304.status, 304);
+        assert.equal(await priv304.text(), "");
+
+        const logoutRes = await fetch(`${API_URL}/auth/logout`, {
+          method: "POST",
+        });
+        assert.equal(logoutRes.status, 200);
+        assert.equal(logoutRes.headers.get("clear-site-data"), '"cache"');
+      } finally {
+        await fetch(`${API_URL}/file/${pubKey}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${API_TOKEN}` },
+        });
+        await fetch(`${API_URL}/file/${privKey}`, {
           method: "DELETE",
           headers: { Authorization: `Bearer ${API_TOKEN}` },
         });

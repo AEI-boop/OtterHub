@@ -17,7 +17,6 @@ export interface SettingsSnapshot {
   defaultUploadTags: FileTag[];
   enableImageAnalysis: boolean;
   stripExif: boolean;
-  generateThumb: boolean;
   preserveOriginalImage: boolean;
   tgImportPrivate: boolean;
 }
@@ -30,7 +29,6 @@ interface GeneralStoreState {
   defaultUploadTags: FileTag[];
   enableImageAnalysis: boolean;
   stripExif: boolean;
-  generateThumb: boolean;
   preserveOriginalImage: boolean;
   tgImportPrivate: boolean;
   telegramWebhookInfo: TelegramWebhookInfo | null;
@@ -42,7 +40,6 @@ interface GeneralStoreState {
   setDefaultUploadTags: (tags: FileTag[]) => void;
   setEnableImageAnalysis: (enabled: boolean) => void;
   setStripExif: (enabled: boolean) => void;
-  setGenerateThumb: (enabled: boolean) => void;
   setPreserveOriginalImage: (enabled: boolean) => void;
   setTgImportPrivate: (enabled: boolean) => void;
   setTelegramWebhookInfo: (info: TelegramWebhookInfo | null) => void;
@@ -63,7 +60,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
       defaultUploadTags: [],
       enableImageAnalysis: true,
       stripExif: false,
-      generateThumb: false,
       preserveOriginalImage: false,
       tgImportPrivate: true,
       telegramWebhookInfo: null,
@@ -77,7 +73,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
       setEnableImageAnalysis: (enabled) =>
         set({ enableImageAnalysis: enabled }),
       setStripExif: (enabled) => set({ stripExif: enabled }),
-      setGenerateThumb: (enabled) => set({ generateThumb: enabled }),
       setPreserveOriginalImage: (enabled) =>
         set({ preserveOriginalImage: enabled }),
       setTgImportPrivate: (enabled) => set({ tgImportPrivate: enabled }),
@@ -95,7 +90,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
               defaultUploadTags: settings.defaultUploadTags || [],
               enableImageAnalysis: settings.enableImageAnalysis !== false,
               stripExif: settings.stripExif === true,
-              generateThumb: settings.generateThumb === true,
               preserveOriginalImage: settings.preserveOriginalImage === true,
               tgImportPrivate: settings.tgImportPrivate !== false,
             });
@@ -115,7 +109,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           defaultUploadTags,
           enableImageAnalysis,
           stripExif,
-          generateThumb,
           preserveOriginalImage,
           tgImportPrivate,
         } = get();
@@ -128,7 +121,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
             defaultUploadTags,
             enableImageAnalysis,
             stripExif,
-            generateThumb,
             preserveOriginalImage,
             tgImportPrivate,
           });
@@ -151,7 +143,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           defaultUploadTags,
           enableImageAnalysis,
           stripExif,
-          generateThumb,
           preserveOriginalImage,
           tgImportPrivate,
         } = get();
@@ -163,7 +154,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           defaultUploadTags: [...defaultUploadTags],
           enableImageAnalysis,
           stripExif,
-          generateThumb,
           preserveOriginalImage,
           tgImportPrivate,
         };
@@ -179,7 +169,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
           current.imageLoadMode !== snapshot.imageLoadMode ||
           current.enableImageAnalysis !== snapshot.enableImageAnalysis ||
           current.stripExif !== snapshot.stripExif ||
-          current.generateThumb !== snapshot.generateThumb ||
           current.preserveOriginalImage !== snapshot.preserveOriginalImage ||
           current.tgImportPrivate !== snapshot.tgImportPrivate ||
           JSON.stringify([...current.defaultUploadTags].sort()) !==
@@ -197,7 +186,6 @@ export const useGeneralSettingsStore = create<GeneralStoreState>()(
         defaultUploadTags: state.defaultUploadTags,
         enableImageAnalysis: state.enableImageAnalysis,
         stripExif: state.stripExif,
-        generateThumb: state.generateThumb,
         preserveOriginalImage: state.preserveOriginalImage,
         tgImportPrivate: state.tgImportPrivate,
       }),

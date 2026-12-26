@@ -3,9 +3,18 @@ import { FileMetadata } from "@shared/types";
 import { authMiddleware } from "../../middleware/auth";
 import { DBAdapterFactory } from "@utils/db-adapter";
 import { deleteCache, deleteFileCache } from "@utils/cache";
-import { deleteThumb } from "@utils/thumb-store";
 import type { Env } from "../../types/hono";
 import { fail, ok } from "@utils/response";
+
+async function cleanupLegacyThumb(env: any, fileKey: string): Promise<void> {
+  const key = `thumb:${fileKey}`;
+  if (env.oh_file_r2) {
+    await env.oh_file_r2.delete(key).catch(() => undefined);
+  }
+  if (env.oh_file_url) {
+    await env.oh_file_url.delete(key).catch(() => undefined);
+  }
+}
 
 export const actionRoutes = new Hono<{ Bindings: Env }>();
 
@@ -44,8 +53,8 @@ actionRoutes.delete("/:key", authMiddleware, async (c) => {
       return c.json({ success: false, message: "Failed to delete file" }, 404);
     }
 
-    // F2：同步清理缩略图（R2/KV 双路径），防孤儿堆积
-    await deleteThumb(env, key);
+    // 清理可能遗留的历史缩略图条目（R2/KV 双路径），防孤儿堆积
+    await cleanupLegacyThumb(env, key);
 
     const url = new URL(c.req.url);
     await deleteCache(c.req.raw);

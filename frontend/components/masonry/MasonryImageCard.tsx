@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useEffect, useRef, useState } from "react";
 import { useFileUIStore } from "@/stores/file";
 import { FileItem, FileType } from "@shared/types";
 import { getFileUrl } from "@/lib/api";
@@ -14,10 +15,18 @@ interface MasonryImageCardProps {
   file: FileItem;
 }
 
-export function MasonryImageCard({ file }: MasonryImageCardProps) {
-  const { safeMode, imageLoadMode, dataSaverThreshold } =
-    useGeneralSettingsStore();
-  const { forceLoadFiles, addForceLoadFile } = useFileUIStore();
+export const MasonryImageCard = memo(function MasonryImageCard({
+  file,
+}: MasonryImageCardProps) {
+  const safeMode = useGeneralSettingsStore((s) => s.safeMode);
+  const imageLoadMode = useGeneralSettingsStore((s) => s.imageLoadMode);
+  const dataSaverThreshold = useGeneralSettingsStore(
+    (s) => s.dataSaverThreshold
+  );
+  const isForced = useFileUIStore((s) => s.forceLoadFiles.includes(file.name));
+  const addForceLoadFile = useFileUIStore((s) => s.addForceLoadFile);
+  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   const blur = shouldBlur({ safeMode, tags: file.metadata?.tags ?? [] });
   const shouldLoad = shouldLoadImage({
@@ -27,19 +36,29 @@ export function MasonryImageCard({ file }: MasonryImageCardProps) {
     threshold: dataSaverThreshold * 1024 * 1024,
   });
 
-  const load = shouldLoad || forceLoadFiles.includes(file.name);
+  const load = shouldLoad || isForced;
 
   const imageUrl = getFileUrl(file.name);
 
-  // 图片内容 - 让图片自然渲染，保持原始宽高比
+  useEffect(() => {
+    if (load && imgRef.current?.complete) {
+      setLoaded(true);
+    }
+  }, [imageUrl, load]);
+
+  // 图片内容 - 让图片自然渲染，保持原始宽高比；加载前用轻量占位背景避免抖动
   const imgContent = load ? (
     <img
+      ref={imgRef}
       src={imageUrl}
       alt={file.metadata?.fileName}
       loading="lazy"
       decoding="async"
+      onLoad={() => setLoaded(true)}
+      onError={() => setLoaded(true)}
       className={cn(
-        "w-full h-auto transition-all duration-300",
+        "w-full h-auto block transition-opacity duration-200",
+        loaded ? "opacity-100" : "opacity-0 min-h-[140px]",
         blur && "blur-xl",
         !blur && "cursor-zoom-in"
       )}
@@ -58,7 +77,12 @@ export function MasonryImageCard({ file }: MasonryImageCardProps) {
   );
 
   return (
-    <div className="relative group rounded-xl overflow-hidden bg-glass-bg border border-glass-border">
+    <div
+      className={cn(
+        "relative group rounded-xl overflow-hidden bg-glass-bg border border-glass-border",
+        load && !loaded && "animate-pulse bg-secondary/25"
+      )}
+    >
       {/* 实际图片（加载完成后显示） */}
       {!blur && load ? (
         <PhotoView src={imageUrl}>{imgContent}</PhotoView>
@@ -75,4 +99,4 @@ export function MasonryImageCard({ file }: MasonryImageCardProps) {
       </div>
     </div>
   );
-}
+});

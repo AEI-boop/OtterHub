@@ -1,13 +1,34 @@
-import { Loader2, RotateCw, Music, Video, FileText, ImageIcon } from "lucide-react";
+import dynamic from "next/dynamic";
+import {
+  Loader2,
+  RotateCw,
+  Music,
+  Video,
+  FileText,
+  ImageIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FileTagBadge } from "@/components/FileTagBadge";
-import { FileDetailDialog } from "@/components/file-card/FileDetailDialog";
 import { FileActions } from "./FileActions";
 import { FileItem, FileType } from "@shared/types";
 import { cn, formatFileSize, formatTime } from "@/lib/utils";
 import { useFileCardActions } from "./hooks";
-import { FileEditDialog } from "./FileEditDialog";
-import { ShareDialog } from "../file/share-dialog";
+
+const FileDetailDialog = dynamic(
+  () =>
+    import("@/components/file-card/FileDetailDialog").then(
+      (m) => m.FileDetailDialog
+    ),
+  { ssr: false }
+);
+const FileEditDialog = dynamic(
+  () => import("./FileEditDialog").then((m) => m.FileEditDialog),
+  { ssr: false }
+);
+const ShareDialog = dynamic(
+  () => import("../file/share-dialog").then((m) => m.ShareDialog),
+  { ssr: false }
+);
 
 interface FileCardListProps {
   file: FileItem;
@@ -37,14 +58,18 @@ export function FileCardList({ file, actions }: FileCardListProps) {
   } = actions;
 
   const tags = file.metadata?.tags ?? [];
-  
+
   // 根据文件类型获取对应的图标
   const getFileIcon = () => {
     switch (fileType) {
-      case FileType.Audio: return <Music className="h-4 w-4 text-emerald-400" />;
-      case FileType.Video: return <Video className="h-4 w-4 text-purple-400" />;
-      case FileType.Image: return <ImageIcon className="h-4 w-4 text-blue-400" />;
-      default: return <FileText className="h-4 w-4 text-amber-400" />;
+      case FileType.Audio:
+        return <Music className="h-4 w-4 text-emerald-400" />;
+      case FileType.Video:
+        return <Video className="h-4 w-4 text-purple-400" />;
+      case FileType.Image:
+        return <ImageIcon className="h-4 w-4 text-blue-400" />;
+      default:
+        return <FileText className="h-4 w-4 text-amber-400" />;
     }
   };
 
@@ -52,10 +77,10 @@ export function FileCardList({ file, actions }: FileCardListProps) {
     <>
       <div
         className={cn(
-          "group flex items-center gap-4 px-4 py-3 rounded-md backdrop-blur-xl border transition-all cursor-pointer",
+          "group flex items-center gap-4 px-4 py-3 rounded-md border transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_64px]",
           isSelected
             ? "bg-primary/20 border-primary/50"
-            : "bg-glass-bg border-glass-border hover:border-primary/30 hover:bg-secondary/20",
+            : "bg-glass-bg border-glass-border hover:border-primary/30 hover:bg-secondary/20"
         )}
         onClick={handleSelect}
       >
@@ -66,13 +91,23 @@ export function FileCardList({ file, actions }: FileCardListProps) {
 
         {/* File Info */}
         <div className="flex-1 min-w-0 flex flex-col gap-0.5">
-          <p className={cn("text-sm font-medium truncate leading-tight transition-all duration-300", blur && "blur-xs select-none opacity-80")} title={file.metadata?.fileName}>
+          <p
+            className={cn(
+              "text-sm font-medium truncate leading-tight transition-all duration-300",
+              blur && "blur-xs select-none opacity-80"
+            )}
+            title={file.metadata?.fileName}
+          >
             {file.metadata?.fileName}
           </p>
           <div className="flex items-center gap-2 text-[11px] text-foreground/50 leading-none">
-            <span className="shrink-0">{formatFileSize(file.metadata?.fileSize || 0)}</span>
+            <span className="shrink-0">
+              {formatFileSize(file.metadata?.fileSize || 0)}
+            </span>
             <span className="text-foreground/20">•</span>
-            <span className="shrink-0 truncate">{formatTime(file.metadata?.uploadedAt || 0)}</span>
+            <span className="shrink-0 truncate">
+              {formatTime(file.metadata?.uploadedAt || 0)}
+            </span>
             {tags.length > 0 && (
               <>
                 <span className="text-foreground/20">•</span>
@@ -125,23 +160,29 @@ export function FileCardList({ file, actions }: FileCardListProps) {
         />
       </div>
 
-      <FileDetailDialog
-        file={file}
-        open={showDetail}
-        onOpenChange={setShowDetail}
-      />
-      <FileEditDialog
-        file={file}
-        open={showEdit}
-        onOpenChange={setShowEdit}
-        onSuccess={handleEditSuccess}
-      />
-      <ShareDialog
-        open={actions.showShare}
-        onOpenChange={actions.setShowShare}
-        fileKey={file.name}
-        fileName={file.metadata?.fileName}
-      />
+      {showDetail && (
+        <FileDetailDialog
+          file={file}
+          open={showDetail}
+          onOpenChange={setShowDetail}
+        />
+      )}
+      {showEdit && (
+        <FileEditDialog
+          file={file}
+          open={showEdit}
+          onOpenChange={setShowEdit}
+          onSuccess={handleEditSuccess}
+        />
+      )}
+      {actions.showShare && (
+        <ShareDialog
+          open={actions.showShare}
+          onOpenChange={actions.setShowShare}
+          fileKey={file.name}
+          fileName={file.metadata?.fileName}
+        />
+      )}
     </>
   );
 }

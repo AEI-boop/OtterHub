@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect } from "react";
+import dynamic from "next/dynamic";
 import { FileUploadZone } from "@/components/FileUploadZone";
 import { FileGallery } from "@/components/FileGallery";
-import { BatchOperationsBar } from "@/components/batch-operations/BatchOperationsBar";
+import { FileGallerySkeleton } from "@/components/FileGallerySkeleton";
 import { EmptyState } from "@/components/EmptyState";
 import {
-  useActiveItems,
+  useActiveBucket,
   useFileDataStore,
   useFileUIStore,
   useHasAnySelection,
@@ -16,24 +17,33 @@ import { Footer } from "@/components/footer";
 import { Header } from "@/components/header";
 import { FloatingActionButton } from "@/components/FloatingActionButton";
 
+const BatchOperationsBar = dynamic(
+  () =>
+    import("@/components/batch-operations/BatchOperationsBar").then(
+      (m) => m.BatchOperationsBar
+    ),
+  { ssr: false }
+);
+
 export default function OtterHubPage() {
-  const activeItems = useActiveItems();
+  const bucket = useActiveBucket();
   const hasAnySelection = useHasAnySelection();
+  const initActiveBucket = useFileDataStore((s) => s.initActiveBucket);
+  const viewMode = useFileUIStore((s) => s.viewMode);
 
-  const { fetchNextPage } = useFileDataStore();
-  const { viewMode } = useFileUIStore();
-
-  const isListOrGrid = [ViewMode.Grid, ViewMode.List].includes(viewMode);
+  const isListOrGrid = viewMode === ViewMode.Grid || viewMode === ViewMode.List;
 
   const showBatchBar = hasAnySelection && isListOrGrid;
 
-  const isEmpty = activeItems.length === 0;
-  
+  const showSkeleton = !bucket.initialized && bucket.items.length === 0;
+  const isEmpty =
+    bucket.initialized && !bucket.loading && bucket.items.length === 0;
+
   useEffect(() => {
-    fetchNextPage().catch((error) => {
-      console.error("[OtterHubPage] fetch files failed:", error);
+    initActiveBucket().catch((error) => {
+      console.error("[OtterHubPage] init files failed:", error);
     });
-  }, [fetchNextPage]);
+  }, [initActiveBucket]);
 
   return (
     <div className="relative min-h-screen bg-linear-to-br from-gradient-from via-gradient-via to-gradient-to">
@@ -43,7 +53,13 @@ export default function OtterHubPage() {
         <main className="flex-1 p-6 md:p-8">
           <FileUploadZone />
 
-          {isEmpty ? <EmptyState /> : <FileGallery />}
+          {showSkeleton ? (
+            <FileGallerySkeleton viewMode={viewMode} />
+          ) : isEmpty ? (
+            <EmptyState />
+          ) : (
+            <FileGallery />
+          )}
         </main>
 
         {showBatchBar && <BatchOperationsBar />}

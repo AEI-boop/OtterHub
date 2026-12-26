@@ -4,6 +4,11 @@ import { R2Adapter } from "./r2-adapter";
 import { TGAdapter } from "./tg-adapter";
 import { CF } from "types";
 
+export type PrefetchedFileItem = {
+  metadata: FileMetadata;
+  value: string | null;
+};
+
 // 存储适配器接口定义
 export interface DBAdapter {
   // 上传单个完整文件；waitUntil 可选，传入后 AI 分析将在后台异步执行
@@ -26,8 +31,12 @@ export interface DBAdapter {
     waitUntil?: (promise: Promise<any>) => void
   ): Promise<{ chunkIndex: number }>;
 
-  // 获取文件，永远返回Response
-  get(key: string, req?: Request): Promise<Response>;
+  // 获取文件，永远返回Response（可传入已读取的 metadata/value 避免重复 KV 读取）
+  get(
+    key: string,
+    req?: Request,
+    prefetched?: PrefetchedFileItem
+  ): Promise<Response>;
 
   // 删除文件
   // TODO: 是否要在key不存在时直接返回

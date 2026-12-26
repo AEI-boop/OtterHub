@@ -1,12 +1,11 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { LogOut, Settings, Menu, X, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { logout } from "@/lib/api";
 import { useRouter } from "next/navigation";
-import { TrashSheet } from "./trash/TrashSheet";
-import { SettingsDialog } from "./settings/SettingsDialog";
 import { useState, useRef, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import {
@@ -16,6 +15,15 @@ import {
 } from "@/stores/file";
 import { usePreviewStore } from "@/stores/preview-store";
 
+const TrashSheet = dynamic(
+  () => import("./trash/TrashSheet").then((m) => m.TrashSheet),
+  { ssr: false }
+);
+const SettingsDialog = dynamic(
+  () => import("./settings/SettingsDialog").then((m) => m.SettingsDialog),
+  { ssr: false }
+);
+
 /**
  * 悬浮操作按钮组件 (FAB)
  * 采用弧形展开动画，提供快捷操作入口，支持拖拽位置持久化
@@ -24,6 +32,8 @@ export function FloatingActionButton() {
   const [isOpen, setIsOpen] = useState(false);
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [hasOpenedTrash, setHasOpenedTrash] = useState(false);
+  const [hasOpenedSettings, setHasOpenedSettings] = useState(false);
 
   // Use store for persistence
   const { fabPosition, setFabPosition } = useFileUIStore();
@@ -139,14 +149,20 @@ export function FloatingActionButton() {
       id: "settings",
       icon: <Settings className="h-5 w-5" />,
       label: "系统设置",
-      onClick: () => setIsSettingsOpen(true),
+      onClick: () => {
+        setHasOpenedSettings(true);
+        setIsSettingsOpen(true);
+      },
       className: "bg-sky-400/90 text-white hover:bg-sky-500 shadow-sky-400/20",
     },
     {
       id: "trash",
       icon: <Trash2 className="h-5 w-5" />,
       label: "回收站",
-      onClick: () => setIsTrashOpen(true),
+      onClick: () => {
+        setHasOpenedTrash(true);
+        setIsTrashOpen(true);
+      },
       className:
         "bg-indigo-400/90 text-white hover:bg-indigo-500 shadow-indigo-400/20",
     },
@@ -248,8 +264,15 @@ export function FloatingActionButton() {
           </Button>
         </div>
       </div>
-      <TrashSheet open={isTrashOpen} onOpenChange={setIsTrashOpen} />
-      <SettingsDialog open={isSettingsOpen} onOpenChange={setIsSettingsOpen} />
+      {hasOpenedTrash && (
+        <TrashSheet open={isTrashOpen} onOpenChange={setIsTrashOpen} />
+      )}
+      {hasOpenedSettings && (
+        <SettingsDialog
+          open={isSettingsOpen}
+          onOpenChange={setIsSettingsOpen}
+        />
+      )}
     </>
   );
 }
